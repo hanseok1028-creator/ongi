@@ -26,6 +26,9 @@
   --radius-sm: 15px;
   --radius-xs: 11px;
   --nav-h: 66px;
+  /* 14단계: Android 상태바·제스처바 안전 여백 (Capacitor 8 SystemBars css 주입값 + 브라우저 env 값 중 큰 값) */
+  --ongi-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --ongi-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
   --font: 'Pretendard', 'Noto Sans KR', 'Noto Sans CJK KR', 'Apple SD Gothic Neo', system-ui, -apple-system,
     'Segoe UI', sans-serif;
@@ -110,12 +113,12 @@ a {
   min-width: 0;
 }
 .page {
-  padding: 18px 18px 30px;
+  padding: calc(18px + var(--ongi-safe-top)) 18px calc(30px + var(--ongi-safe-bottom));
   animation: fadeUp 0.28s ease both;
   max-width: 100%;
 }
 .page-with-nav {
-  padding-bottom: calc(var(--nav-h) + 34px + env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--nav-h) + 34px + var(--ongi-safe-bottom));
 }
 
 /* 모바일 하단 탭바 */
@@ -127,8 +130,8 @@ a {
   z-index: 50;
   display: flex;
   align-items: stretch;
-  height: calc(var(--nav-h) + env(safe-area-inset-bottom));
-  padding-bottom: env(safe-area-inset-bottom);
+  height: calc(var(--nav-h) + var(--ongi-safe-bottom));
+  padding-bottom: var(--ongi-safe-bottom);
   background: rgba(10, 10, 17, 0.88);
   backdrop-filter: blur(22px) saturate(1.3);
   -webkit-backdrop-filter: blur(22px) saturate(1.3);
@@ -420,6 +423,15 @@ a {
 .engine-pill.external .dot {
   background: var(--violet-2);
   box-shadow: 0 0 8px var(--violet-2);
+}
+.engine-pill.external.gemini {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #86efac;
+}
+.engine-pill.external.gemini .dot {
+  background: #34d399;
+  box-shadow: 0 0 8px #34d399;
 }
 
 .badge {
@@ -720,7 +732,7 @@ a {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--nav-h) + 22px + env(safe-area-inset-bottom));
+  bottom: calc(var(--nav-h) + 22px + var(--ongi-safe-bottom));
   transform: translateX(-50%);
   z-index: 80;
   background: rgba(26, 26, 42, 0.96);
@@ -1683,7 +1695,8 @@ a {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 10px 12px 12px;
+  /* Android 상태바(edge-to-edge) 아래에 헤더가 오도록 상단 안전 여백을 더한다 (일반 웹에서는 12px 그대로) */
+  padding: calc(12px + var(--ongi-safe-top)) 10px 12px 12px;
   background: rgba(9, 9, 15, 0.86);
   backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border);
@@ -1760,6 +1773,10 @@ a {
   font-size: 10px;
   font-weight: 700;
   color: #8ff0cd;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
 }
 .chat-header .engine-mini .dot {
   width: 5px;
@@ -1772,6 +1789,13 @@ a {
 }
 .chat-header .engine-mini.external .dot {
   background: var(--violet-2);
+}
+.chat-header .engine-mini.external.gemini {
+  color: #86efac;
+}
+.chat-header .engine-mini.external.gemini .dot {
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
 }
 .chat-scroll {
   flex: 1;
@@ -1938,7 +1962,7 @@ button.meta-chip:hover {
 /* 선택지 + 입력 */
 .chat-bottom {
   flex-shrink: 0;
-  padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
+  padding: 8px 12px calc(12px + var(--ongi-safe-bottom));
   background: linear-gradient(180deg, rgba(8, 8, 13, 0), rgba(8, 8, 13, 0.92) 30%);
   border-top: 1px solid transparent;
 }
@@ -5781,7 +5805,7 @@ button.meta-chip:hover {
 .exit-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom));
+  bottom: calc(var(--nav-h) + 26px + var(--ongi-safe-bottom));
   transform: translateX(-50%);
   z-index: 90;
   display: flex;
@@ -5805,4 +5829,167 @@ button.meta-chip:hover {
 .exit-toast__text {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ══════════════════════════════════════════════════════════
+   14단계: 🔑 Gemini 무료 AI 연결 카드 · 모달
+   ══════════════════════════════════════════════════════════ */
+.gemini-key-panel {
+  border-radius: 18px;
+  padding: 14px 13px 12px;
+  margin-bottom: 12px;
+  background:
+    radial-gradient(320px 140px at 0% 0%, rgba(52, 211, 153, 0.12), transparent 70%),
+    radial-gradient(260px 140px at 100% 0%, rgba(139, 92, 246, 0.16), transparent 70%),
+    rgba(15, 15, 25, 0.86);
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.gemini-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+.gemini-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.gemini-emoji {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  font-size: 17px;
+}
+.gemini-title h3 {
+  font-size: 14.5px;
+  font-weight: 850;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.gemini-title p {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.gemini-key-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 9px;
+}
+.gemini-key-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+.gemini-show-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 9px 10px;
+  font-size: 11.5px;
+}
+.gemini-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.gemini-model-select {
+  width: 100%;
+  font-size: 12.5px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+.gemini-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.gemini-key-link {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #93c5fd;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.gemini-key-link:hover {
+  color: #bfdbfe;
+}
+.gemini-status {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-2);
+  word-break: break-word;
+}
+.gemini-status.status-ok {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.1);
+  color: #86efac;
+}
+.gemini-status.status-error {
+  border-color: rgba(244, 63, 94, 0.4);
+  background: rgba(244, 63, 94, 0.1);
+  color: #fda4af;
+}
+.gemini-status.status-info {
+  border-color: rgba(167, 139, 250, 0.4);
+  background: rgba(139, 92, 246, 0.1);
+  color: #d5c5ff;
+}
+.gemini-note {
+  margin-top: 9px;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--faint);
+}
+.gemini-note code {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-2);
+}
+.gemini-backdrop {
+  z-index: 96;
+  align-items: flex-start;
+  padding-top: max(18px, 6dvh);
+  overflow-y: auto;
+}
+.gemini-modal {
+  max-width: 480px;
+  position: relative;
+  padding: 22px 16px 16px;
+  border-color: rgba(110, 231, 183, 0.3);
+  background: linear-gradient(180deg, #1a1b2c, #12121d);
+}
+.gemini-modal .gemini-key-panel {
+  margin-bottom: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+.gemini-modal .gemini-head {
+  padding-right: 34px;
 }

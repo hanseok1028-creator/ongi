@@ -13,11 +13,13 @@ interface Props {
   worlds: World[];
   onOpenCharacter: (id: string) => void;
   onAccountClick: () => void;
+  /** 14단계: 엔진 배지 탭 → Gemini 무료 AI 연결 모달 */
+  onOpenGeminiSettings?: () => void;
 }
 
 type SortKey = 'recommend' | 'popular' | 'recent';
 
-export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Props) {
+export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick, onOpenGeminiSettings }: Props) {
   const [world, setWorld] = useState('all');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -97,16 +99,25 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Pr
         </div>
         <div className="home-top-right">
           <AccountButton onClick={onAccountClick} />
-          <span className={cx('engine-pill', aiMeta?.externalConnected && 'external')} data-testid="engine-pill">
+          <button
+            type="button"
+            className={cx('engine-pill', aiMeta?.externalConnected && 'external', aiMeta?.externalConnected && __STANDALONE__ && 'gemini')}
+            data-testid="engine-pill"
+            data-engine={aiMeta?.engine ?? 'loading'}
+            onClick={() => onOpenGeminiSettings?.()}
+            title={__STANDALONE__ ? '엔진 설정 — Gemini 무료 AI 연결' : '현재 AI 엔진'}
+          >
             <span className="dot" />
             {aiMeta
               ? aiMeta.externalConnected
-                ? aiMeta.engineLabel
+                ? __STANDALONE__
+                  ? `🟢 ${aiMeta.engineLabel}`
+                  : aiMeta.engineLabel
                 : __STANDALONE__
                   ? '온기 단독 엔진'
                   : '로컬 메모리 엔진'
               : '연결 확인 중'}
-          </span>
+          </button>
         </div>
       </header>
 

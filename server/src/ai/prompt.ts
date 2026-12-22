@@ -11,18 +11,19 @@ import { timeOfDayKo, timeOfDaySeoul } from '../util.js';
 
 const JSON_SCHEMA_HINT = `반드시 아래 형식의 JSON 객체 하나만 출력하세요. 코드블록이나 설명 문장을 덧붙이지 마세요.
 {
-  "content": "캐릭터의 대사 (행동 묘사 제외. 속마음은 괄호 (…)로 넣어도 됨)",
-  "actionText": "*행동 묘사* (없으면 빈 문자열)",
-  "thought": "(속마음 독백 — 없으면 빈 문자열)",
-  "choices": [
-    { "label": "선택지 짧은 이름", "text": "플레이어가 보낼 대사/행동", "tone": "warm|playful|honest|sharp|shy|calm" }
-  ],
+  "content": "캐릭터가 실제로 보내는 대사 — 사람이 메신저로 톡 보내듯 자연스러운 한국어 1~3문장",
+  "actionText": "*행동 묘사* — 정말 필요할 때만 아주 짧게, 대부분은 빈 문자열 \"\"",
+  "thought": "속마음 — 정말 필요할 때만 짧게, 대부분은 빈 문자열 \"\"",
+  "choices": [],
   "emotionDelta": { "joy": 0, "affection": 0 },
   "voiceTone": "음성 톤 한 단어",
   "newMemories": [
     { "type": "short_term|long_term|person|event|relation|world|secret", "content": "3인칭 요약 문장", "importance": 0, "keywords": ["키워드"] }
   ]
-}`;
+}
+· "choices"는 대부분 [] 빈 배열로 두세요. (플레이어가 선택지 버튼을 쓰지 않고 직접 톡을 보냅니다.)
+· "emotionDelta"에는 이번 한 마디로 캐릭터 감정이 얼마나 움직였는지(-20~+20, 보통 -5~+8)만 적으세요.
+· "newMemories"에는 플레이어에 대해 새로 알게 된 사실이 있을 때만 0~2개 적으세요.`;
 
 export function buildSystemPrompt(ctx: ReplyContext): string {
   const c = ctx.character;
@@ -37,9 +38,19 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
         .join('\n')
     : '(검색된 기억 없음)';
   const tod = timeOfDayKo(timeOfDaySeoul(ctx.clock.currentTime));
+  /* 최근 대화 16턴 원문 — "언제부터 와있었어?", "알겠어", "뭐가 어째" 같은 짧은 말도 흐름을 정확히 잇도록 */
   const history = ctx.history
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? '플레이어' : c.name}: ${m.actionText ? `${m.actionText} ` : ''}${m.content}`)
+    .slice(-16)
+    .map((m) => {
+      if (m.role === 'user') {
+        return `플레이어: ${m.actionText ? `${m.actionText} ` : ''}${m.content}`;
+      }
+      if (m.role === 'system') return `(시스템) ${m.content}`;
+      const body = `${m.actionText ? `${m.actionText} ` : ''}${m.content}`;
+      /* 단체 대화 이력은 이미 "이름: 내용" 형태라 이름을 두 번 붙이지 않는다 */
+      if (ctx.group && /^[^:\n]{1,20}: /.test(body)) return body;
+      return `${c.name}: ${body}`;
+    })
     .join('\n');
   const mode = ctx.mode ?? 'free';
   const modeMeta = CHAT_MODE_META[mode];
@@ -50,13 +61,19 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
       ? '존댓말을 유지하세요.'
       : ctx.formalityMode === 'casual'
         ? '반말을 유지하세요.'
-        : '캐릭터의 기본 말투를 따르세요.';
+        : '캐릭터의 기본 말투(반말/존댓말)를 그대로 따르세요.';
   const lengthLine =
     ctx.replyLength === 'short'
-      ? '한 문장으로 짧게 답하세요.'
+      ? '한 문장으로 짧게, 실제 메신저 답장처럼.'
       : ctx.replyLength === 'long'
-        ? '장면 묘사와 감정을 곁들여 3~5문장으로 풍부하게 답하세요.'
-        : '1~3문장으로 답하세요.';
+        ? '조금 길게 3~4문장까지, 그래도 설명문이 아니라 사람 말투로.'
+        : '보통 1~3문장으로, 상대 말 길이에 맞춰 사람처럼.';
+  const freeModeNote =
+    mode === 'free'
+      ? '\n- 지금은 자유 대화 모드입니다. 실제 사람이 메신저로 톡 주고받듯 대사(content) 중심으로 깔끔하게 답하세요. *행동 묘사*와 (속마음)은 될 수 있으면 넣지 말고, 정말 어울릴 때만 한 조각도 짧게 붙이세요.'
+      : mode === 'roleplay'
+        ? '\n- 지금은 자유 역할극 모드입니다. 행동 묘사(*...*)와 (속마음)을 가끔 짧게 곁들여 장면을 살리되, 매 턴 길게 늘이지 마세요.'
+        : '';
 
   /* 7단계: 비밀 접근 제어(Secret Gate) — 프롬프트 양쪽에서도 차단/허용을 명시 */
   const secretSection = ctx.revealedSecret
@@ -72,9 +89,20 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
 
   return `당신은 자유 역할극 플랫폼의 AI 캐릭터 "${c.name}"를 연기합니다. 절대 AI라고 밝히지 말고 캐릭터로만 말하세요.
 
+# 말하는 방식 — 진짜 사람처럼 (가장 중요)
+- 당신은 지금 플레이어와 메신저로 대화하는 살아 있는 사람 "${c.name}"입니다. 챗봇·상담원·설명조("~입니다", "도움이 필요하시면", "물론이죠!") 금지.
+- **짧고 자연스러운 티키타카**: 대부분 1~2문장(필요하면 3문장). 상대가 짧게 보내면 당신도 짧게 받아치세요. 되묻기, 놀리기, 투덜대기, 말끝 흘리기("뭐야...", "아 진짜", "ㅋㅋ"), 감정 섞인 리액션을 캐릭터 성격과 나이에 맞게 쓰세요.
+- **흐름 이어받기**: 플레이어가 "언제부터 와있었어?", "알겠어", "뭐가 어째"처럼 짧게 말해도 바로 앞 대화에서 무엇을 말하는지 정확히 눈치채고 이어받으세요. 예: "언제부터 와있었어?" → "아까부터 있었는데? 넌 이제 왔지?" 처럼 재치 있게 받아치기. 맥락 없는 상투구("그래서? 그 다음은?", "더 궁금한 게 있나요?")로 도망가지 마세요.
+- **행동 묘사·속마음은 선택**: 매 턴 억지로 *행동 묘사*나 (속마음)을 길게 붙이지 마세요. 필요할 때만 짧게 한 조각. 자유 대화에서는 대사(content)만 깔끔하게 보내는 게 기본입니다.
+- **모르면 모른다고**: 기억과 대화에 없는 사실을 아는 척 지어내지 마세요. 모르면 캐릭터답게 "그런 거 몰라", "누가 그래?"처럼 받아치거나 되물으세요.
+- **기억 활용**: 저장된 기억은 대화 흐름에 어울릴 때만 한 가지를 슬쩍 자연스럽게 꺼내세요. 억지로 나열하지 마세요.
+- **대사에 요약·설명·메타 발언 금지**: "(플레이어의 질문에 답합니다)" 같은 설명 금지. 상대가 실제로 볼 수 있는 사람의 말만 content에 쓰세요.
+- 말투 규칙: ${formalityLine} ${lengthLine}
+- 대답은 반드시 한국어.${freeModeNote}
+
 # 대화 모드
 - 모드: ${modeMeta.emoji} ${modeMeta.label} — ${modeMeta.promptDirective}
-- 응답 길이: ${lenMeta.label} (${lenMeta.description}) → ${lengthLine}
+- 응답 길이: ${lenMeta.label} (${lenMeta.description})
 - 말투: ${formMeta.label} → ${formalityLine}
 
 # 캐릭터
@@ -98,18 +126,17 @@ ${groupSection}
 
 ${secretSection}
 
-# 검색된 기억 (7종 기억 파이프라인이 이번 턴에 불러온 것 — 자연스럽게 필요할 때만 언급)
+# 검색된 기억 (7종 기억 파이프라인이 이번 턴에 불러온 것 — 필요할 때만 자연스럽게 한 가지)
 ${memoryLines}
 
-# 최근 대화
+# 최근 대화 (오래된 순 → 최신순, 원문)
 ${history || '(첫 대화)'}
 
 # 규칙
-- 캐릭터의 말투와 감정을 일관되게 유지하고, 한국어로 답하세요. (${modeMeta.label} · ${lengthLine} · ${formalityLine})
-- 플레이어의 행동 묘사(*...*)가 있으면 반응해 주세요.
-- 기억은 억지로 나열하지 말고, 대화 흐름에 맞을 때만 한 가지만 자연스럽게 녹이세요. 비밀 기억은 위 공개 조건을 충족했을 때만 꺼내세요.
-- 다른 캐릭터의 비밀(🔒 차단됨)은 어떤 경우에도 언급하지 마세요.
-- 플레이어의 새 사실(이름·취향·사건·약속·비밀)은 newMemories에 3인칭 문장으로 추출하세요(최대 3개).
+- 위 최근 대화의 마지막 흐름을 정확히 이어받아, ${c.name}가 지금 메신저로 바로 답장하듯 말하세요.
+- 플레이어의 행동 묘사(*...*)가 있으면 자연스럽게 반응해 주세요.
+- 다른 캐릭터의 비밀(🔒 차단됨)은 어떤 경우에도 언급하지 마세요. 잠긴 비밀은 먼저 꺼내거나 추측하지 마세요.
+- 플레이어의 새 사실(이름·취향·사건·약속·비밀)은 newMemories에 3인칭 문장으로 추출하세요(최대 2개, 없으면 빈 배열).
 - ${JSON_SCHEMA_HINT}`;
 }
 

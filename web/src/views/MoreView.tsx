@@ -28,12 +28,15 @@ import {
 } from '../components/icons';
 import { cx, formatDateTime, formatWorldTime, relativeTime, worldClockModeLabel } from '../utils';
 import { RelationsPanel } from '../components/RelationsPanel';
+import { GeminiKeyPanel } from '../components/GeminiKeyCard';
 
 interface Props {
   worlds: World[];
   aiMeta: AIMeta | null;
   refreshWorlds: () => Promise<void>;
   onOpenCharacter: (id: string) => void;
+  /** 14단계: Gemini 무료 키 연결/삭제 시 홈·채팅 엔진 배지도 갱신 */
+  onGeminiChanged?: () => void;
 }
 
 const EVENT_META: Record<WorldEvent['type'], { emoji: string; label: string; cls: string }> = {
@@ -46,7 +49,7 @@ const EVENT_META: Record<WorldEvent['type'], { emoji: string; label: string; cls
   secret_reveal: { emoji: '🔓', label: '비밀 공개', cls: 'badge-danger' },
 };
 
-export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Props) {
+export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter, onGeminiChanged }: Props) {
   const { user, isGuest, openAuth, logout, refresh } = useAuth();
   const [slug, setSlug] = useState('academy');
   const [detail, setDetail] = useState<WorldDetailResponse | null>(null);
@@ -387,7 +390,8 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
           <p className="page-sub">계정, 세계관, 혼합형 세계 시계, 백업을 관리하세요.</p>
         </div>
         <span className="engine-pill" data-testid="more-storage-pill">
-          <span className="dot" /> {__STANDALONE__ ? '온기 단독 엔진 · 기기 내 저장' : 'SQLite 영구 저장'}
+          <span className="dot" />{' '}
+          {__STANDALONE__ ? (aiMeta?.externalConnected ? '🟢 Gemini 연결됨 · 기기 내 저장' : '온기 단독 엔진 · 기기 내 저장') : 'SQLite 영구 저장'}
         </span>
       </header>
 
@@ -825,6 +829,16 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
           </button>
         </div>
         <div data-testid="engine-dashboard">
+          {/* 14단계: 🔑 Gemini 무료 AI 연결 카드 — AI 엔진 & 토큰 대시보드 최상단 */}
+          {__STANDALONE__ && (
+            <GeminiKeyPanel
+              onChanged={() => {
+                void loadDashboard();
+                onGeminiChanged?.();
+              }}
+              onToast={flash}
+            />
+          )}
           <div className={cx('engine-info', engineStatus?.apiKeyConfigured ? 'external' : undefined)}>
             <div className="ei-icon">⚡</div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -833,7 +847,9 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
               </h4>
               {__STANDALONE__ && (
                 <div className="upload-msg" data-testid="standalone-engine-badge" style={{ marginBottom: 6 }}>
-                  ✅ 온기 단독 엔진 · 기기 내 저장 — 서버 없이 이 기기에서 바로 동작하며 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다.
+                  {aiMeta?.externalConnected
+                    ? `🟢 Gemini 연결됨 (${aiMeta.model}) — 이 기기에 저장한 무료 키로 브라우저에서 직접 Gemini API를 호출하며, 실패 시 온기 단독 엔진으로 자동 폴백합니다.`
+                    : '✅ 온기 단독 엔진 · 기기 내 저장 — 서버 없이 이 기기에서 바로 동작하며 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다.'}
                 </div>
               )}
               <p>{engineStatus?.engine?.notice ?? aiMeta?.notice ?? '서버 상태를 확인하고 있어요.'}</p>

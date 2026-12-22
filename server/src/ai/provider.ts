@@ -49,6 +49,76 @@ const EXT_LABELS: Record<Exclude<AIEngineKind, 'local'>, string> = {
   gemini: 'Google Gemini API',
 };
 
+/* ────────────────────────────────────────────────────────────
+ * 14단계: 기기 저장 Gemini 무료 키 (단독 빌드 전용)
+ * · 키는 브라우저 localStorage('ongi_gemini_api_key')에만 저장된다.
+ * · DB·백업 JSON·로그·서버 환경변수 어디에도 기록되지 않는다.
+ * ──────────────────────────────────────────────────────────── */
+export const GEMINI_KEY_STORAGE = 'ongi_gemini_api_key';
+export const GEMINI_MODEL_STORAGE = 'ongi_gemini_model';
+/* 2026-12 실측: 신규 Google AI Studio 키(AQ. 포맷)는 gemini-2.5-flash → 404(신규 사용자 제공 중단),
+ * gemini-3.5-flash-lite → 200 정상 응답 → 기본 모델을 gemini-3.5-flash-lite 로 둔다. */
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'] as const;
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+type SimpleStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+};
+
+function browserStorage(): SimpleStorage | null {
+  try {
+    const g = globalThis as unknown as { localStorage?: SimpleStorage };
+    return g.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 단독(브라우저) 빌드에서 이 기기의 localStorage 에 저장된 Gemini 키/모델을 읽는다. 서버 모드에서는 항상 null. */
+export function getDeviceGeminiConfig(): { apiKey: string; model: string } | null {
+  if (!IS_STANDALONE) return null;
+  const ls = browserStorage();
+  if (!ls) return null;
+  const apiKey = (ls.getItem(GEMINI_KEY_STORAGE) ?? '').trim();
+  if (!apiKey) return null;
+  const stored = (ls.getItem(GEMINI_MODEL_STORAGE) ?? '').trim();
+  const model = (GEMINI_MODELS as readonly string[]).includes(stored) ? stored : DEFAULT_GEMINI_MODEL;
+  return { apiKey, model };
+}
+
+/** 기기 Gemini 호출 실패 사유를 사용자에게 보여 줄 짧은 한국어 안내로 바꾼다. */
+export function describeGeminiFallback(err: unknown): string {
+  const e = (err ?? {}) as { status?: number; name?: string; message?: string };
+  const status = typeof e.status === 'number' ? e.status : undefined;
+  const msg = String(e.message ?? '');
+  if (status === 401 || status === 403) {
+    return `Gemini API 키가 올바르지 않아요 (${status}) — 온기 단독 엔진으로 대화를 이어가요.`;
+  }
+  if (status === 400) {
+    return /api key|api_key|API_KEY/i.test(msg)
+      ? 'Gemini API 키가 올바르지 않아요 (400) — 온기 단독 엔진으로 대화를 이어가요.'
+      : 'Gemini 요청을 처리하지 못했어요 (400) — 온기 단독 엔진으로 대화를 이어가요.';
+  }
+  if (status === 404) {
+    return 'Gemini 모델을 찾을 수 없어요 (404) — 설정에서 다른 모델을 골라 주세요. 지금은 온기 단독 엔진으로 이어가요.';
+  }
+  if (status === 429) {
+    return 'Gemini 무료 한도에 걸렸어요 (429) — 잠시 후 다시 시도하고, 지금은 온기 단독 엔진으로 이어가요.';
+  }
+  if (status && status >= 500) {
+    return `Gemini 서버가 잠시 불안정해요 (${status}) — 온기 단독 엔진으로 대화를 이어가요.`;
+  }
+  if (e.name === 'TimeoutError' || e.name === 'AbortError' || /timeout|timed out|aborted/i.test(msg)) {
+    return 'Gemini 응답이 늦어지고 있어요 — 온기 단독 엔진으로 대화를 이어가요.';
+  }
+  if (/failed to fetch|network|offline|load failed/i.test(msg)) {
+    return '인터넷에 연결할 수 없어요 — 온기 단독 엔진으로 대화를 이어가요.';
+  }
+  return 'Gemini 호출에 실패했어요 — 온기 단독 엔진으로 대화를 이어가요.';
+}
+
 function timeoutSignal(ms = 25_000): AbortSignal {
   if (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal) {
     return AbortSignal.timeout(ms);
@@ -71,13 +141,18 @@ class ExternalLLMProvider implements LLMProvider {
   readonly external = true;
   readonly notice: string;
   private readonly apiKey: string;
+  /** 단독 빌드에서 사용자가 이 기기에 입력한 Gemini 키인지 여부 */
+  readonly deviceKey: boolean;
 
-  constructor(kind: Exclude<AIEngineKind, 'local'>, apiKey: string, model: string) {
+  constructor(kind: Exclude<AIEngineKind, 'local'>, apiKey: string, model: string, deviceKey = false) {
     this.kind = kind;
-    this.label = EXT_LABELS[kind];
+    this.label = kind === 'gemini' && deviceKey ? 'Gemini 연결됨' : EXT_LABELS[kind];
     this.model = model;
     this.apiKey = apiKey;
-    this.notice = `${EXT_LABELS[kind]} 연결됨 · ${model} (실패 시 로컬 메모리 엔진으로 자동 폴백)`;
+    this.deviceKey = deviceKey;
+    this.notice = deviceKey
+      ? `Gemini 연결됨 · ${model} (이 기기에 저장된 무료 키로 직접 호출 · 실패 시 온기 단독 엔진으로 자동 폴백)`
+      : `${EXT_LABELS[kind]} 연결됨 · ${model} (실패 시 로컬 메모리 엔진으로 자동 폴백)`;
   }
 
   private async callRaw(
@@ -102,7 +177,10 @@ class ExternalLLMProvider implements LLMProvider {
         }),
         signal: timeoutSignal(),
       });
-      if (!res.ok) throw new Error(`openai http ${res.status}`);
+      if (!res.ok) {
+        await res.text().catch(() => '');
+        throw Object.assign(new Error(`openai http ${res.status}`), { status: res.status });
+      }
       const data = (await res.json()) as {
         choices?: { message?: { content?: string } }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -130,7 +208,10 @@ class ExternalLLMProvider implements LLMProvider {
         }),
         signal: timeoutSignal(),
       });
-      if (!res.ok) throw new Error(`anthropic http ${res.status}`);
+      if (!res.ok) {
+        await res.text().catch(() => '');
+        throw Object.assign(new Error(`anthropic http ${res.status}`), { status: res.status });
+      }
       const data = (await res.json()) as {
         content?: { type: string; text?: string }[];
         usage?: { input_tokens?: number; output_tokens?: number };
@@ -142,21 +223,43 @@ class ExternalLLMProvider implements LLMProvider {
           : undefined,
       };
     }
-    // gemini
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    // gemini — 키는 URL(?key=)이 아니라 x-goog-api-key 헤더로만 보낸다 (주소창·로그·프록시 기록에 남지 않도록)
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.95,
+      topP: 0.95,
+      maxOutputTokens: 1200,
+      responseMimeType: 'application/json',
+    };
+    /* 2.5-flash 계열은 생각(thinking) 토큰을 끄고 바로 사람처럼 답하게 한다 (응답 속도·짧은 대화 품질) */
+    if (this.model.startsWith('gemini-2.5-flash')) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': this.apiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.9, responseMimeType: 'application/json' },
+        generationConfig,
       }),
-      signal: timeoutSignal(),
+      signal: timeoutSignal(20_000),
     });
-    if (!res.ok) throw new Error(`gemini http ${res.status}`);
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errBody = (await res.json()) as { error?: { message?: string } };
+        detail = errBody.error?.message ?? '';
+      } catch {
+        /* ignore */
+      }
+      throw Object.assign(new Error(`gemini http ${res.status}${detail ? `: ${detail}` : ''}`), { status: res.status });
+    }
     const data = (await res.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
     return {
@@ -169,13 +272,31 @@ class ExternalLLMProvider implements LLMProvider {
 
   async generateReply(ctx: ReplyContext): Promise<ReplyResult> {
     const { text: raw, usage } = await this.callRaw(buildSystemPrompt(ctx), buildUserPrompt(ctx));
-    const json = extractJsonObject(raw);
+    const trimmedRaw = String(raw ?? '').trim();
+    if (!trimmedRaw) throw new Error('LLM 응답이 비어 있습니다');
+    let json = extractJsonObject(trimmedRaw);
+    /* Gemini가 JSON 대신 일반 텍스트로 답해도 깨지지 않고 그대로 자연스럽게 표시한다 */
+    let plainFallback = false;
     if (!json || typeof json.content !== 'string' || !json.content.trim()) {
-      throw new Error('LLM 응답 JSON 파싱 실패');
+      const cleaned = trimmedRaw.replace(/```(?:json)?/gi, '```').replace(/```/g, '').trim();
+      if (cleaned) {
+        plainFallback = true;
+        const actionMatch = cleaned.match(/^\*([^*\n]+)\*\s*([\s\S]*)$/);
+        json = {
+          content: actionMatch ? actionMatch[2].trim() || actionMatch[0] : cleaned,
+          actionText: actionMatch ? `*${actionMatch[1].trim()}*` : '',
+          thought: '',
+        };
+        if (!String(json.content ?? '').trim()) throw new Error('LLM 응답 텍스트가 비어 있습니다');
+      } else {
+        throw new Error('LLM 응답 JSON 파싱 실패');
+      }
     }
-    const content = json.content.trim();
-    const actionText = typeof json.actionText === 'string' ? json.actionText.trim() : '';
-    /* 5단계: (속마음) 필드 — JSON thought 우선, 없으면 본문 괄호 독백을 분리 */
+    const content = String(json.content).trim();
+    const rawAction = typeof json.actionText === 'string' ? json.actionText.trim() : typeof json.action === 'string' ? json.action.trim() : '';
+    /* 자유 대화에서는 행동 묘사를 안 붙이는 것이 자연스럽다 — 모델이 준 경우에만 그대로 사용 */
+    const actionText = rawAction;
+    /* 5단계: (속마음) 필드 — JSON thought 우선 */
     let thought = typeof json.thought === 'string' ? json.thought.trim() : '';
     if (thought && !/^[\(（].*[\)）]$/.test(thought)) thought = `(${thought})`;
     const rawChoices = Array.isArray(json.choices) ? (json.choices as Record<string, unknown>[]) : [];
@@ -186,11 +307,13 @@ class ExternalLLMProvider implements LLMProvider {
       tone: String(c.tone ?? 'honest'),
       emoji: ['🌱', '😏', '💗', '💬'][i % 4],
     }));
-    const delta: Partial<Record<EmotionKey, number>> = {};
+    /* Gemini가 보내 준 감정 변화량(emotionDelta)을 실제 감정 수치에 반영한다 */
+    const emotionDelta: Partial<Record<EmotionKey, number>> = {};
     if (json.emotionDelta && typeof json.emotionDelta === 'object') {
       for (const [k, v] of Object.entries(json.emotionDelta as Record<string, unknown>)) {
-        if ((EMOTIONS as readonly string[]).includes(k) && typeof v === 'number') {
-          delta[k as EmotionKey] = Math.max(-20, Math.min(20, v));
+        if ((EMOTIONS as readonly string[]).includes(k) && typeof v === 'number' && Number.isFinite(v)) {
+          const clamped = Math.max(-20, Math.min(20, v));
+          if (clamped !== 0) emotionDelta[k as EmotionKey] = clamped;
         }
       }
     }
@@ -218,6 +341,21 @@ class ExternalLLMProvider implements LLMProvider {
       : [];
     // 외부 LLM이 고른 기억 id는 알 수 없으므로 상위 1개(점수 최상위)를 사용한 것으로 기록
     const usedMemoryIds = ctx.memories.length > 0 ? [ctx.memories[0].id] : [];
+    if (plainFallback) {
+      /* 일반 텍스트 폴백에서는 선택지를 억지로 주지 않는다 (실제 사람이 톡하듯) */
+      return {
+        content,
+        actionText,
+        thought,
+        choices: [],
+        voiceMeta,
+        usedMemoryIds,
+        engine: this.kind,
+        emotionDelta,
+        extraMemories,
+        usage,
+      };
+    }
     return {
       content,
       actionText,
@@ -226,6 +364,7 @@ class ExternalLLMProvider implements LLMProvider {
       voiceMeta,
       usedMemoryIds,
       engine: this.kind,
+      emotionDelta,
       extraMemories,
       usage,
     };
@@ -309,6 +448,12 @@ class ExternalLLMProvider implements LLMProvider {
 }
 
 export function getProvider(): LLMProvider {
+  /* 14단계: 단독 빌드 — 사용자가 이 기기에 Gemini 무료 키를 저장했으면 브라우저에서 직접 Gemini API 호출 */
+  if (IS_STANDALONE) {
+    const device = getDeviceGeminiConfig();
+    if (device) return new ExternalLLMProvider('gemini', device.apiKey, device.model, true);
+    return localProvider;
+  }
   const { apiKey, provider, model } = aiConfig();
   if (!apiKey) return localProvider;
   if (provider === 'openai' || provider === 'anthropic' || provider === 'gemini') {
@@ -323,6 +468,23 @@ export function getLocalProvider(): LocalMemoryEngineProvider {
 
 export function getAIMeta(): AIMeta {
   if (IS_STANDALONE) {
+    const device = getDeviceGeminiConfig();
+    if (device) {
+      return {
+        engine: 'gemini',
+        engineLabel: 'Gemini 연결됨',
+        externalConnected: true,
+        model: device.model,
+        notice: `Gemini 연결됨 · ${device.model} — 이 기기에 저장한 무료 Google AI Studio 키로 브라우저에서 직접 Gemini API를 호출합니다. 실패(키 오류·429·오프라인·시간초과) 시 온기 단독 엔진으로 자동 폴백합니다.`,
+        limits: [
+          'Gemini API 키는 이 기기의 localStorage(ongi_gemini_api_key)에만 저장되며 로그·백업 JSON·GitHub·서버로 전송되지 않습니다.',
+          '한 턴의 프롬프트에 캐릭터 14필드·최근 대화 16턴·검색된 기억(비밀 게이트 통과분만)·감정/관계/시간대·모드 설정이 포함되어 Gemini에 전달됩니다.',
+          '키가 없거나 네트워크 오프라인, 401/403/429, 시간초과이면 짧은 안내와 함께 온기 단독 엔진으로 자동 폴백합니다.',
+          '대화·기억·감정·관계·사용량 기록은 이 기기의 IndexedDB(SQLite WASM)에만 저장됩니다.',
+        ],
+        serverTime: new Date().toISOString(),
+      };
+    }
     return {
       engine: 'local',
       engineLabel: '온기 단독 엔진',

@@ -30,7 +30,7 @@ import {
   type WorldEvent,
 } from '@ai-roleplay/shared';
 import { db, transaction } from '../db.js';
-import { LOCAL_USER_ID } from '../config.js';
+import { IS_STANDALONE, LOCAL_USER_ID } from '../config.js';
 import { rowToCharacter, rowToConversation, rowToMessage, rowToWorld, memoryToBrief } from '../mappers.js';
 import { advanceClock, getClock, getConversationRow, getMessages, tickClock, worldRowByIdOrSlug } from './store.js';
 import {
@@ -46,7 +46,7 @@ import {
 } from './memoryStore.js';
 import { computeStage } from './stage.js';
 import { countMessages, summarizeConversation } from './summaryService.js';
-import { getProvider, getLocalProvider } from '../ai/provider.js';
+import { describeGeminiFallback, getProvider, getLocalProvider } from '../ai/provider.js';
 import {
   applyEmotionDelta,
   analyzeEmotion,
@@ -632,12 +632,23 @@ export async function sendMessage(conversationId: string, userId: string, input:
 
   let reply;
   let fallbackUsed = false;
+  let aiNotice: string | null = null;
+  const usedDeviceGemini = IS_STANDALONE && provider.kind === 'gemini' && provider.external;
   try {
     reply = await provider.generateReply(ctx);
   } catch (err) {
     fallbackUsed = true;
     reply = getLocalProvider().generateReplySync(ctx);
+    if (usedDeviceGemini) aiNotice = describeGeminiFallback(err);
     console.warn('[ai] 외부 LLM 실패 → 로컬 엔진 폴백:', (err as Error).message);
+  }
+
+  /* 14단계: Gemini JSON 응답의 emotionDelta 를 캐릭터 감정 수치에 실제 반영 */
+  let finalEmotions = savedEmotions;
+  let finalValues = nextValues;
+  if (reply.emotionDelta && Object.keys(reply.emotionDelta).length > 0) {
+    finalValues = applyEmotionDelta(savedEmotions.values, reply.emotionDelta, savedEmotions.baseline);
+    finalEmotions = saveEmotionState(userId, character.id, finalValues, savedEmotions.baseline, 'gemini-emotion');
   }
 
   /* 10단계: 턴별 토큰/추정 비용 사용량 로그 (본인 user_id 범위) */
@@ -713,8 +724,8 @@ export async function sendMessage(conversationId: string, userId: string, input:
 
   /* 3-b. 이번 턴의 실제 감정 변화량 (UI 뱃지: 예 — 호감 +6 · 설렘 +4) */
   const actualDelta: Partial<Record<EmotionKey, number>> = {};
-  for (const k of Object.keys(nextValues) as EmotionKey[]) {
-    const diff = Math.round((nextValues[k] ?? 0) - (emotionRow.values[k] ?? 0));
+  for (const k of Object.keys(finalValues) as EmotionKey[]) {
+    const diff = Math.round((finalValues[k] ?? 0) - (emotionRow.values[k] ?? 0));
     if (diff === 0) continue;
     if (Math.abs(diff) >= 2 || (analysis.delta[k] ?? 0) !== 0) actualDelta[k] = diff;
   }
@@ -795,13 +806,13 @@ export async function sendMessage(conversationId: string, userId: string, input:
     conversation: getConversationRow(conv.id)!,
     userMessage,
     reply: replyMessage,
-    emotions: savedEmotions,
+    emotions: finalEmotions,
     extractedMemories: extracted,
     usedMemories,
     conflicts,
     clock: clockAfter,
     events,
-    stage: computeStage(character, world, clockAfter, savedEmotions),
+    stage: computeStage(character, world, clockAfter, finalEmotions),
     summary: autoSummary,
     summaryMemories,
     relationUpdates,
@@ -813,6 +824,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
     },
     safety: null,
     storyState,
+    aiNotice,
   };
 }
 
@@ -975,12 +987,21 @@ export async function regenerateReply(
     blockedSecretCount: allMemories.filter((m) => isSecretMemory(m) && !secretRevealedToPlayer(userId, m.id, character.id)).length,
   };
   const provider = getProvider();
+  const usedDeviceGemini = IS_STANDALONE && provider.kind === 'gemini' && provider.external;
   let reply: Awaited<ReturnType<typeof provider.generateReply>>;
+  let regenNotice: string | null = null;
   try {
     reply = await provider.generateReply(ctx);
   } catch (err) {
     reply = getLocalProvider().generateReplySync(ctx);
+    if (usedDeviceGemini) regenNotice = describeGeminiFallback(err);
     console.warn('[ai] 외부 LLM 실패 → 로컬 엔진 폴백:', (err as Error).message);
+  }
+  /* 14단계: Gemini emotionDelta 반영 (재응답) */
+  let regenEmotions = emotions;
+  if (reply.emotionDelta && Object.keys(reply.emotionDelta).length > 0) {
+    const nv = applyEmotionDelta(emotions.values, reply.emotionDelta, emotions.baseline);
+    regenEmotions = saveEmotionState(userId, character.id, nv, emotions.baseline, 'gemini-emotion');
   }
   try {
     logUsage({
@@ -1024,10 +1045,11 @@ export async function regenerateReply(
     conversation: getConversationRow(conv.id)!,
     userMessage: userMsg,
     reply: replyMessage,
-    emotions,
+    emotions: regenEmotions,
     usedMemories,
     clock: clockAfter,
-    stage: computeStage(character, world, clockAfter, emotions),
+    stage: computeStage(character, world, clockAfter, regenEmotions),
+    aiNotice: regenNotice,
   };
 }
 

@@ -17,7 +17,7 @@ import {
 import { db } from '../db.js';
 import { KRW_PER_USD, rowToUsageLog } from '../mappers.js';
 import { aiConfig, envKeyStatus, providerKeyConfigured, IS_STANDALONE, type ExternalProviderId } from '../config.js';
-import { getAIMeta, getProvider } from '../ai/provider.js';
+import { getAIMeta, getDeviceGeminiConfig, getProvider } from '../ai/provider.js';
 import { nowIso, uid } from '../util.js';
 
 export const ENGINE_LABELS: Record<AIEngineKind, string> = {
@@ -43,7 +43,10 @@ const MODEL_RATES: Record<string, ModelRate> = {
   'claude-sonnet-4-5': { input: 3.0, output: 15.0 },
   'claude-haiku-4': { input: 0.8, output: 4.0 },
   // Gemini
+  'gemini-3.5-flash-lite': { input: 0.1, output: 0.4 },
   'gemini-2.5-flash': { input: 0.3, output: 2.5 },
+  'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 },
+  'gemini-2.0-flash': { input: 0.1, output: 0.4 },
   'gemini-2.5-pro': { input: 1.25, output: 10.0 },
 };
 
@@ -242,7 +245,12 @@ function preferenceRow(userId: string): { preferredEngine: AIEngineKind; updated
   return { preferredEngine, updatedAt: String(row.updated_at ?? '') };
 }
 
-function buildProviders(active: AIEngineKind, providerSetting: string, model: string | null): EngineProviderStatus[] {
+function buildProviders(
+  active: AIEngineKind,
+  providerSetting: string,
+  model: string | null,
+  deviceGemini: { apiKey: string; model: string } | null = null,
+): EngineProviderStatus[] {
   const keyStatus = envKeyStatus();
   return PROVIDER_ORDER.map((id) => {
     if (id === 'local') {
@@ -264,17 +272,24 @@ function buildProviders(active: AIEngineKind, providerSetting: string, model: st
     const isActive = active === id;
     const providerModel = selectedByEnv ? model : defaultModelFor(id);
     if (IS_STANDALONE) {
+      const isGemini = id === 'gemini';
+      const deviceConfigured = !!(isGemini && deviceGemini);
+      const deviceModel = deviceConfigured && deviceGemini ? deviceGemini.model : isGemini ? 'gemini-3.5-flash-lite' : providerModel;
       return {
         id,
-        label: ENGINE_LABELS[id],
+        label: isGemini && deviceConfigured ? 'Gemini 연결됨' : ENGINE_LABELS[id],
         external: true,
-        active: false,
-        keyConfigured: false,
-        selectedByEnv: false,
-        keyEnv: '단독 모드에서는 사용하지 않음',
-        model: providerModel,
-        note: '단독 모드에서는 외부 AI API를 쓰지 않습니다 · 온기 단독 엔진이 기기 안에서 처리합니다',
-        estimatedCostPerTurnUsd: estimateCostUsd(id, providerModel, 1200, 350),
+        active: active === id,
+        keyConfigured: deviceConfigured,
+        selectedByEnv: deviceConfigured,
+        keyEnv: isGemini ? '기기 localStorage (ongi_gemini_api_key)' : '단독 모드에서는 사용하지 않음',
+        model: deviceModel,
+        note: deviceConfigured
+          ? '현재 활성 · 이 기기에 저장한 무료 Gemini 키로 브라우저에서 직접 호출 (실패 시 온기 단독 엔진 자동 폴백)'
+          : isGemini
+            ? '무료 Gemini 키를 입력하면 이 기기에서 바로 진짜 AI 대화로 바뀝니다 (키는 localStorage에만 저장)'
+            : '단독 모드에서는 Gemini 무료 키만 지원합니다 · 온기 단독 엔진이 기기 안에서 처리합니다',
+        estimatedCostPerTurnUsd: estimateCostUsd(id, deviceModel, 1200, 350),
       };
     }
     return {
@@ -308,35 +323,43 @@ function defaultModelFor(id: AIEngineKind): string | null {
 const KEY_POLICY =
   '서버 .env 의 API 키는 서버 프로세스만 읽으며, API 응답·프론트엔드에는 실제 키 값을 절대 포함하지 않습니다. 이 화면에는 "설정됨/미설정" boolean 상태만 표시됩니다.';
 
+const STANDALONE_KEY_POLICY =
+  "단독 모드: 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다. Gemini API 키는 이 기기의 localStorage(ongi_gemini_api_key)에만 저장되며 서버·로그·백업 JSON·GitHub에는 포함되지 않습니다.";
+
 export function getEngineStatus(userId: string): EngineStatusResponse {
   const meta = getAIMeta();
   if (IS_STANDALONE) {
     const pref = preferenceRow(userId);
-    const preferredEngine = pref?.preferredEngine ?? 'local';
+    const device = getDeviceGeminiConfig();
+    const active: AIEngineKind = device ? 'gemini' : 'local';
+    const preferredEngine = pref?.preferredEngine ?? active;
+    const applied = preferredEngine === active || preferredEngine === 'local' || (preferredEngine === 'gemini' && !!device);
     return {
       engine: meta,
-      activeEngine: 'local',
+      activeEngine: active,
       activeEngineLabel: meta.engineLabel,
-      apiKeyConfigured: false,
-      providerSetting: 'standalone',
-      model: null,
+      apiKeyConfigured: !!device,
+      providerSetting: device ? 'device-localStorage' : 'standalone',
+      model: device?.model ?? null,
       envKeys: { AI_API_KEY: false, AI_PROVIDER: false, AI_MODEL: false, OPENAI_API_KEY: false, ANTHROPIC_API_KEY: false, GEMINI_API_KEY: false },
-      providers: buildProviders('local', 'standalone', null),
+      providers: buildProviders(active, device ? 'gemini' : 'standalone', device?.model ?? null, device),
       preference: {
-        preferredEngine: preferredEngine === 'local' ? 'local' : preferredEngine,
-        applied: preferredEngine === 'local',
-        note:
-          preferredEngine === 'local'
+        preferredEngine,
+        applied,
+        note: device
+          ? `Gemini 연결됨 · ${device.model} — 이 기기에 저장한 무료 키로 대화합니다 (실패 시 온기 단독 엔진 자동 폴백).`
+          : preferredEngine === 'local'
             ? '온기 단독 엔진 사용 (기기 내 저장 · 무료 · 즉시)'
-            : '단독 모드에서는 외부 AI API를 쓸 수 없어 온기 단독 엔진(기기 내 저장)을 유지합니다.',
+            : 'Gemini 무료 키를 입력하면 진짜 AI 대화로 바뀝니다. 지금은 온기 단독 엔진으로 동작합니다.',
       },
       simulation: {
         localEngineAvailable: true,
         externalRequiresEnv: false,
-        configHint:
-          '단독 모드에서는 서버 .env 가 없으며, 외부 AI API 없이 기기 안의 온기 단독 엔진으로 항상 동작합니다. 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다.',
+        configHint: device
+          ? '이 기기에 Gemini 무료 키가 저장되어 있어 대화가 Gemini로 생성됩니다. 키를 지우면 즉시 온기 단독 엔진으로 돌아갑니다.'
+          : '위 🔑 Gemini 무료 AI 연결 카드에서 Google AI Studio 무료 키를 입력하면 브라우저에서 Gemini API를 직접 호출합니다. 키가 없어도 온기 단독 엔진으로 항상 동작합니다.',
       },
-      keyPolicy: '단독 모드: 모든 데이터는 이 기기의 IndexedDB에만 저장되며 외부로 전송되지 않습니다.',
+      keyPolicy: STANDALONE_KEY_POLICY,
       serverTime: nowIso(),
     };
   }
@@ -395,6 +418,61 @@ export function simulateEngine(userId: string, requestedRaw: string): EngineSimu
     throw Object.assign(new Error('engine 은 local | openai | anthropic | gemini 중 하나여야 합니다.'), { status: 400 });
   }
   const requested = requestedRaw as AIEngineKind;
+  if (IS_STANDALONE) {
+    const device = getDeviceGeminiConfig();
+    const active: AIEngineKind = device ? 'gemini' : 'local';
+    const meta = getAIMeta();
+    const ts = nowIso();
+    db.prepare(
+      `INSERT INTO engine_preferences(user_id, preferred_engine, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET preferred_engine = excluded.preferred_engine, updated_at = excluded.updated_at`,
+    ).run(userId, requested, ts);
+    let applied = active === requested;
+    let message: string;
+    if (requested === 'gemini') {
+      if (device) {
+        applied = true;
+        message = `Gemini(${device.model})가 이 기기에 연결되어 있습니다. 대화는 Gemini로 생성됩니다.`;
+      } else {
+        message = 'Gemini를 쓰려면 위 🔑 Gemini 무료 AI 연결 카드에서 Google AI Studio 무료 키를 입력해 주세요. 키가 없어 온기 단독 엔진을 유지합니다.';
+      }
+    } else if (requested === 'local') {
+      if (device) {
+        applied = false;
+        message = '이 기기에 Gemini 키가 저장되어 있어 실제 생성은 Gemini를 따릅니다. 단독 엔진으로 쓰려면 키를 삭제해 주세요.';
+      } else {
+        applied = true;
+        message = '온기 단독 엔진 사용 중 — 규칙 기반으로 즉시 동작하며 비용은 0원입니다.';
+      }
+    } else {
+      message = `단독 모드에서는 Gemini 무료 키만 지원합니다. ${ENGINE_LABELS[requested]} 전환은 서버 모드 .env 설정이 필요해요.`;
+    }
+    const comparison = PROVIDER_ORDER.map((id) => {
+      const isLocal = id === 'local';
+      const configured = isLocal ? true : id === 'gemini' ? !!device : false;
+      const m = id === 'gemini' && device ? device.model : defaultModelFor(id);
+      return {
+        engine: id,
+        label: ENGINE_LABELS[id],
+        model: isLocal ? null : m,
+        keyConfigured: configured,
+        estimatedCostPerTurnUsd: estimateCostUsd(id, m, 1200, 350),
+        speedNote: isLocal ? '즉시 (로컬 계산 · 네트워크 없음 · 실패 없음)' : '네트워크 지연 1~3초 (Gemini 무료 티어)',
+        qualityNote: isLocal ? '규칙·템플릿 기반 결정적 응답 (맥락 추론 제한)' : '자연스러운 문장·맥락 추론·감정 표현 고도화 (진짜 AI 대화)',
+      };
+    });
+    return {
+      requestedEngine: requested,
+      activeEngine: active,
+      activeEngineLabel: meta.engineLabel,
+      applied,
+      fallbackToLocal: active === 'local',
+      message,
+      comparison,
+      preference: { preferredEngine: requested, applied, note: message },
+      keyPolicy: STANDALONE_KEY_POLICY,
+    };
+  }
   const meta = getAIMeta();
   const active = meta.engine;
   const { apiKey, provider, model } = aiConfig();

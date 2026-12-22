@@ -28,6 +28,7 @@ import {
   type WorldClock,
 } from '@ai-roleplay/shared';
 import { db } from '../db.js';
+import { IS_STANDALONE } from '../config.js';
 import {
   memoryToBrief,
   rowToCharacter,
@@ -45,7 +46,7 @@ import {
 } from './memoryStore.js';
 import { canCharacterKnowSecret, isSecretMemory, secretMemoriesOf } from './secrets.js';
 import { listEffectiveRelations } from './relations.js';
-import { getProvider, getLocalProvider } from '../ai/provider.js';
+import { describeGeminiFallback, getProvider, getLocalProvider } from '../ai/provider.js';
 import { analyzeEmotion, applyEmotionDelta, moodFromEmotions } from '../ai/emotion.js';
 import { detectIntent } from '../ai/local-engine.js';
 import { searchMemories } from '../ai/memory.js';
@@ -417,6 +418,8 @@ export async function sendGroupMessage(
   const relations = listEffectiveRelations(userId, world.id);
 
   const provider = getProvider();
+  const usedDeviceGemini = IS_STANDALONE && provider.kind === 'gemini' && provider.external;
+  let aiNotice: string | null = null;
   const replies: GroupMessage[] = [];
   const perMember: GroupSendResponse['secretGate']['perMember'] = [];
   let totalBlocked = 0;
@@ -522,8 +525,16 @@ export async function sendGroupMessage(
     const memberStartMs = Date.now();
     try {
       gen = await provider.generateReply(ctx);
-    } catch {
+    } catch (err) {
       gen = getLocalProvider().generateReplySync(ctx);
+      if (usedDeviceGemini && !aiNotice) aiNotice = describeGeminiFallback(err);
+    }
+    /* 14단계: Gemini emotionDelta 반영 (단체 대화) */
+    let memberEmotions = savedEmotions;
+    let memberValues = nextValues;
+    if (gen.emotionDelta && Object.keys(gen.emotionDelta).length > 0) {
+      memberValues = applyEmotionDelta(savedEmotions.values, gen.emotionDelta, savedEmotions.baseline);
+      memberEmotions = saveEmotionState(userId, member.id, memberValues, savedEmotions.baseline, 'gemini-emotion');
     }
     try {
       logUsage({
@@ -550,8 +561,8 @@ export async function sendGroupMessage(
     }
 
     const actualDelta: Partial<Record<EmotionKey, number>> = {};
-    for (const k of Object.keys(nextValues) as EmotionKey[]) {
-      const diff = Math.round((nextValues[k] ?? 0) - (emotionRow.values[k] ?? 0));
+    for (const k of Object.keys(memberValues) as EmotionKey[]) {
+      const diff = Math.round((memberValues[k] ?? 0) - (emotionRow.values[k] ?? 0));
       if (diff !== 0) actualDelta[k] = diff;
     }
 
@@ -598,6 +609,7 @@ export async function sendGroupMessage(
     replies,
     secretGate: { blockedSecrets: totalBlocked, perMember },
     clock: clockAfter,
+    aiNotice,
   };
 }
 

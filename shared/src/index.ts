@@ -841,6 +841,8 @@ export interface SendMessageResponse {
   safety?: SafetyBlockNotice | null;
   /** 9단계: 스토리 모드일 때 진행 상태 */
   storyState?: StoryStateView | null;
+  /** 14단계: 기기 Gemini 키 호출 실패(401/403/429/네트워크/시간초과)로 단독 엔진에 자동 폴백했을 때 짧은 안내 문구 */
+  aiNotice?: string | null;
 }
 
 export interface RegenerateResponse {
@@ -851,6 +853,8 @@ export interface RegenerateResponse {
   usedMemories: MemoryHitBrief[];
   clock: WorldClock;
   stage: StageState;
+  /** 14단계: Gemini 호출 실패로 단독 엔진에 자동 폴백했을 때 안내 */
+  aiNotice?: string | null;
 }
 
 export interface ConversationUpdateRequest {
@@ -1480,6 +1484,8 @@ export interface GroupSendResponse {
   };
   clock: WorldClock;
   safety?: SafetyBlockNotice | null;
+  /** 14단계: Gemini 호출 실패로 단독 엔진에 자동 폴백했을 때 안내 */
+  aiNotice?: string | null;
 }
 
 /* ────────────────────────────────────────────────────────────

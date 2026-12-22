@@ -7,6 +7,8 @@ import { BACK_TRAP_KEY, closeTopBackLayer, EXIT_TOAST_TEXT, EXIT_WINDOW_MS } fro
 import { AuthContext, type AuthContextValue, type OpenAuthOptions } from './auth';
 import { AuthModal } from './components/AuthModal';
 import { AccountButton } from './components/AccountButton';
+import { GeminiKeyModal } from './components/GeminiKeyCard';
+import { subscribeGeminiChanged } from './gemini';
 import { IconChat, IconHome, IconMemory, IconMore, IconPlus } from './components/icons';
 import { HomeView } from './views/HomeView';
 import { CharacterDetailView } from './views/CharacterDetailView';
@@ -44,6 +46,7 @@ export default function App() {
   const [aiMeta, setAiMeta] = useState<AIMeta | null>(null);
   const [worlds, setWorlds] = useState<World[]>([]);
   const [unreadTotal, setUnreadTotal] = useState(0);
+  const [geminiOpen, setGeminiOpen] = useState(false);
 
   /* ── 인증 상태 (3단계) ── */
   const [user, setUser] = useState<AuthMeResponse | null>(null);
@@ -108,16 +111,21 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const meta = await api.meta();
-        setAiMeta(meta.engine);
-      } catch {
-        /* 서버 미기동 시 null 유지 */
-      }
-    })();
+  const refreshAiMeta = useCallback(async () => {
+    try {
+      const meta = await api.meta();
+      setAiMeta(meta.engine);
+    } catch {
+      /* 서버 미기동 시 null 유지 */
+    }
   }, []);
+
+  useEffect(() => {
+    void refreshAiMeta();
+  }, [refreshAiMeta]);
+
+  /* 14단계: 기기 Gemini 키 저장/삭제/모델 변경 시 홈·채팅 엔진 배지를 즉시 갱신 */
+  useEffect(() => subscribeGeminiChanged(() => void refreshAiMeta()), [refreshAiMeta]);
 
   /* 계정(epoch)이 바뀌면 세계관·배지·하위 화면 캐시를 즉시 다시 불러온다 */
   useEffect(() => {
@@ -312,6 +320,10 @@ export default function App() {
   }, []);
 
   const handleHardwareBack = useCallback((): boolean => {
+    if (geminiOpen) {
+      setGeminiOpen(false);
+      return true;
+    }
     if (authModal) {
       closeAuth();
       return true;
@@ -348,7 +360,7 @@ export default function App() {
       setExitToast(false);
     }, EXIT_WINDOW_MS);
     return true;
-  }, [authModal, closeAuth, stack.length, screen, editCharacterId, goBack, switchTab, triggerExit]);
+  }, [geminiOpen, authModal, closeAuth, stack.length, screen, editCharacterId, goBack, switchTab, triggerExit]);
 
   const backRef = useRef(handleHardwareBack);
   backRef.current = handleHardwareBack;
@@ -413,7 +425,15 @@ export default function App() {
   const renderScreen = () => {
     switch (screen.kind) {
       case 'home':
-        return <HomeView aiMeta={aiMeta} worlds={worlds} onOpenCharacter={openCharacter} onAccountClick={openAccount} />;
+        return (
+          <HomeView
+            aiMeta={aiMeta}
+            worlds={worlds}
+            onOpenCharacter={openCharacter}
+            onAccountClick={openAccount}
+            onOpenGeminiSettings={() => setGeminiOpen(true)}
+          />
+        );
       case 'chats':
         return (
           <ConversationsView
@@ -424,7 +444,15 @@ export default function App() {
           />
         );
       case 'group':
-        return <GroupChatView key={screen.groupId} groupId={screen.groupId} onBack={goBack} />;
+        return (
+          <GroupChatView
+            key={screen.groupId}
+            groupId={screen.groupId}
+            aiMeta={aiMeta}
+            onOpenGeminiSettings={() => setGeminiOpen(true)}
+            onBack={goBack}
+          />
+        );
       case 'chat':
         return (
           <ChatView
@@ -434,6 +462,7 @@ export default function App() {
             aiMeta={aiMeta}
             onBack={goBack}
             onOpenMemory={(characterId) => navigate({ kind: 'memories', characterId })}
+            onOpenGeminiSettings={() => setGeminiOpen(true)}
             onSwitchConversation={switchConversation}
           />
         );
@@ -474,7 +503,13 @@ export default function App() {
         );
       case 'more':
         return (
-          <MoreView worlds={worlds} aiMeta={aiMeta} refreshWorlds={refreshWorlds} onOpenCharacter={openCharacter} />
+          <MoreView
+            worlds={worlds}
+            aiMeta={aiMeta}
+            refreshWorlds={refreshWorlds}
+            onOpenCharacter={openCharacter}
+            onGeminiChanged={() => void refreshAiMeta()}
+          />
         );
     }
   };
@@ -560,6 +595,14 @@ export default function App() {
             message={authModal.message}
             onClose={closeAuth}
             onSuccess={(token) => void handleAuthed(token)}
+          />
+        )}
+        {geminiOpen && (
+          <GeminiKeyModal
+            onClose={() => setGeminiOpen(false)}
+            onChanged={() => {
+              void refreshAiMeta();
+            }}
           />
         )}
         {notice && (

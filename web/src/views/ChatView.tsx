@@ -63,6 +63,8 @@ interface Props {
   onBack: () => void;
   onOpenMemory: (characterId: string) => void;
   onSwitchConversation?: (conversationId: string) => void;
+  /** 14단계: 엔진 배지 탭 → Gemini 무료 AI 연결 모달 */
+  onOpenGeminiSettings?: () => void;
 }
 
 interface DrawerState {
@@ -140,7 +142,7 @@ function RichContent({ content }: { content: string }) {
   );
 }
 
-export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpenMemory, onSwitchConversation }: Props) {
+export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpenMemory, onSwitchConversation, onOpenGeminiSettings }: Props) {
   const [detail, setDetail] = useState<ConversationDetailResponse | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [emotions, setEmotions] = useState<EmotionStateRow | null>(null);
@@ -206,6 +208,14 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
         setDetail(res);
         setMessages(res.messages);
         setEmotions(res.emotions);
+        /* 스토리 모드 대화는 챕터·분기 선택지가 필수라서, 사용자가 접기 상태를 직접 고른 적이 없으면 상단 바를 펼쳐 둔다 */
+        if (res.conversation.mode === 'story') {
+          try {
+            if (window.localStorage.getItem(TOOLBAR_KEY) === null) setToolbarOpen(true);
+          } catch {
+            /* ignore */
+          }
+        }
         window.setTimeout(() => scrollToBottom(false), 30);
         try {
           await api.markRead(conversationId);
@@ -279,6 +289,10 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
         setSummarySheet(res.summary);
         flash(`🧠 자동 대화 요약 저장 · 새 기억 ${res.summaryMemories?.length ?? 0}개`);
       }
+      /* 14단계: Gemini 호출 실패(401/403/429/오프라인/시간초과) → 단독 엔진 자동 폴백 안내를 가장 마지막에 띄운다 */
+      if (res.aiNotice) {
+        flash(res.aiNotice);
+      }
     },
     [flash],
   );
@@ -298,10 +312,10 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
         setSending(true);
         if (textareaRef.current) textareaRef.current.style.height = 'auto';
         try {
-          await api.editMessage(conversationId, targetId, { content, actionText });
+          const res = await api.editMessage(conversationId, targetId, { content, actionText });
           setEditingMessageId(null);
           await loadDetail(false);
-          flash('메시지를 수정하고 그 지점부터 다시 이어갔어요');
+          flash(res.aiNotice ?? '메시지를 수정하고 그 지점부터 다시 이어갔어요');
         } catch (e) {
           setInput(raw);
           setError((e as Error).message);
@@ -407,7 +421,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
         setMessages((prev) => [...prev.filter((m) => m.id !== messageId), res.reply]);
         setEmotions(res.emotions);
         setDetail((d) => (d ? { ...d, conversation: res.conversation, stage: res.stage } : d));
-        flash('🔄 응답을 다시 생성했어요');
+        flash(res.aiNotice ?? '🔄 응답을 다시 생성했어요');
       } catch (e) {
         setError((e as Error).message);
       } finally {
@@ -757,10 +771,17 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
               </span>
             </div>
             <div className="chat-sub">
-              <span className={cx('engine-mini', aiMeta?.externalConnected && 'external')}>
+              <button
+                type="button"
+                className={cx('engine-mini', aiMeta?.externalConnected && 'external', aiMeta?.externalConnected && __STANDALONE__ && 'gemini')}
+                data-testid="chat-engine-badge"
+                data-engine={aiMeta?.engine ?? 'loading'}
+                onClick={() => onOpenGeminiSettings?.()}
+                title={__STANDALONE__ ? '엔진 설정 — Gemini 무료 AI 연결' : '현재 AI 엔진'}
+              >
                 <span className="dot" />
-                {aiMeta ? (aiMeta.externalConnected ? aiMeta.engineLabel : __STANDALONE__ ? '온기 단독 엔진' : '로컬 메모리 엔진') : '엔진 확인 중'}
-              </span>
+                {aiMeta ? (aiMeta.externalConnected ? (__STANDALONE__ ? `🟢 ${aiMeta.engineLabel}` : aiMeta.engineLabel) : __STANDALONE__ ? '온기 단독 엔진' : '로컬 메모리 엔진') : '엔진 확인 중'}
+              </button>
               <span>·</span>
               <span>
                 {clock.date} {clock.time}
@@ -1334,7 +1355,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
         </div>
       </div>
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" data-testid="chat-toast">{toast}</div>}
 
       {/* 9단계: 엔딩 기록 카드 — 엔딩 달성 시/엔딩 카드 보기 버튼으로 열린다 */}
       {endingSheet && (() => {

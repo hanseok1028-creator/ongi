@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GroupDetailResponse, GroupMessage, GroupSendResponse } from '@ai-roleplay/shared';
+import type { AIMeta, GroupDetailResponse, GroupMessage, GroupSendResponse } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { Avatar } from '../components/Avatar';
 import { IconBack, IconMemory, IconSend } from '../components/icons';
@@ -8,6 +8,9 @@ import { cx, formatDateTime, formatWorldTime, relativeTime, splitAction } from '
 interface Props {
   groupId: string;
   onBack: () => void;
+  aiMeta?: AIMeta | null;
+  /** 14단계: 엔진 배지 탭 → Gemini 무료 AI 연결 모달 */
+  onOpenGeminiSettings?: () => void;
 }
 
 interface ReplyGateInfo {
@@ -21,7 +24,7 @@ interface ReplyGateInfo {
  * 각 캐릭터가 자신의 기억·감정·다른 멤버와의 관계만 참조해 순서대로 반응하고,
  * 비밀은 다른 멤버에게 새지 않는다(Secret Gate).
  */
-export function GroupChatView({ groupId, onBack }: Props) {
+export function GroupChatView({ groupId, onBack, aiMeta, onOpenGeminiSettings }: Props) {
   const [detail, setDetail] = useState<GroupDetailResponse | null>(null);
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [input, setInput] = useState('');
@@ -91,7 +94,7 @@ export function GroupChatView({ groupId, onBack }: Props) {
         };
       }
       setReplyGate((prev) => ({ ...prev, ...gates }));
-      flash(`👥 ${res.replies.length}명이 반응 · 비밀 차단 ${res.secretGate.blockedSecrets}건`);
+      flash(res.aiNotice ?? `👥 ${res.replies.length}명이 반응 · 비밀 차단 ${res.secretGate.blockedSecrets}건`);
       scrollToBottom(true);
     } catch (e) {
       setInput(raw);
@@ -166,6 +169,18 @@ export function GroupChatView({ groupId, onBack }: Props) {
               </span>
             </div>
             <div className="chat-sub">
+              <button
+                type="button"
+                className={cx('engine-mini', aiMeta?.externalConnected && 'external', aiMeta?.externalConnected && __STANDALONE__ && 'gemini')}
+                data-testid="group-engine-badge"
+                data-engine={aiMeta?.engine ?? 'loading'}
+                onClick={() => onOpenGeminiSettings?.()}
+                title={__STANDALONE__ ? '엔진 설정 — Gemini 무료 AI 연결' : '현재 AI 엔진'}
+              >
+                <span className="dot" />
+                {aiMeta ? (aiMeta.externalConnected ? (__STANDALONE__ ? `🟢 ${aiMeta.engineLabel}` : aiMeta.engineLabel) : __STANDALONE__ ? '온기 단독 엔진' : '로컬 메모리 엔진') : '엔진 확인 중'}
+              </button>
+              <span>·</span>
               <span>{clockView.date} {clockView.time}</span>
               <span>·</span>
               <span>각자 자기 기억·감정·관계만 참조</span>
@@ -344,7 +359,7 @@ export function GroupChatView({ groupId, onBack }: Props) {
           </div>
         </div>
       </div>
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" data-testid="group-toast">{toast}</div>}
     </div>
   );
 }

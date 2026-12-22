@@ -4,5 +4,12 @@
   "webDir": "web/dist",
   "android": {
     "backgroundColor": "#07070c"
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "DARK",
+      "initialViewportFitValueHint": "cover"
+    }
   }
 }
