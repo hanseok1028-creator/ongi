@@ -1,0 +1,119 @@
+import { EMOTION_LABEL, EMOTIONS, MEMORY_TYPE_META } from '@ai-roleplay/shared';
+import type { ProactiveContext, ReplyContext } from './types.js';
+import { timeOfDayKo, timeOfDaySeoul } from '../util.js';
+
+const JSON_SCHEMA_HINT = `반드시 아래 형식의 JSON 객체 하나만 출력하세요. 코드블록이나 설명 문장을 덧붙이지 마세요.
+{
+  "content": "캐릭터의 대사 (행동 묘사 제외)",
+  "actionText": "*행동 묘사* (없으면 빈 문자열)",
+  "choices": [
+    { "label": "선택지 짧은 이름", "text": "플레이어가 보낼 대사/행동", "tone": "warm|playful|honest|sharp|shy|calm" }
+  ],
+  "emotionDelta": { "joy": 0, "affection": 0 },
+  "voiceTone": "음성 톤 한 단어",
+  "newMemories": [
+    { "type": "short_term|long_term|person|event|relation|world|secret", "content": "3인칭 요약 문장", "importance": 0, "keywords": ["키워드"] }
+  ]
+}`;
+
+export function buildSystemPrompt(ctx: ReplyContext): string {
+  const c = ctx.character;
+  const world = ctx.world;
+  const emotionLines = EMOTIONS.map((k) => `${EMOTION_LABEL[k]}(${k}): ${ctx.emotions[k] ?? 0}`).join(', ');
+  const memoryLines = ctx.memories.length
+    ? ctx.memories
+        .map(
+          (m) =>
+            `- [${MEMORY_TYPE_META[m.type].label} · 중요도 ${m.importance}${m.pinned ? ' · 고정' : ''} · 점수 ${m.score ?? 0}] ${m.content}`,
+        )
+        .join('\n')
+    : '(검색된 기억 없음)';
+  const tod = timeOfDayKo(timeOfDaySeoul(ctx.clock.currentTime));
+  const history = ctx.history
+    .slice(-8)
+    .map((m) => `${m.role === 'user' ? '플레이어' : c.name}: ${m.actionText ? `${m.actionText} ` : ''}${m.content}`)
+    .join('\n');
+
+  return `당신은 자유 역할극 플랫폼의 AI 캐릭터 "${c.name}"를 연기합니다. 절대 AI라고 밝히지 말고 캐릭터로만 말하세요.
+
+# 캐릭터
+- 이름: ${c.name} / 나이: ${c.age} / 성별: ${c.gender} / 직업: ${c.occupation}
+- 외모: ${c.appearance}
+- 성격: ${c.personality}
+- 말투: ${c.speechStyle}
+- 목소리: ${c.voice}
+- 가족관계: ${c.family}
+- 배경: ${c.background}
+- 취미: ${c.hobbies}
+- 호불호: ${c.likesDislikes}
+- 세계관: ${world.name} — ${world.description}
+- 플레이어와의 관계: ${c.playerRelation}
+
+# 현재 상태
+- 세계 시간: ${ctx.clock.currentTime} (${tod})
+- 감정 수치(0~100): ${emotionLines}
+- 현재 기분: ${ctx.mood} / 발화 의도: ${ctx.intent}
+
+# 검색된 기억 (7종 기억 파이프라인이 이번 턴에 불러온 것 — 자연스럽게 필요할 때만 언급)
+${memoryLines}
+
+# 최근 대화
+${history || '(첫 대화)'}
+
+# 규칙
+- 캐릭터의 말투와 감정을 일관되게 유지하고, 한국어로 1~3문장 짧게 답하세요.
+- 플레이어의 행동 묘사(*...*)가 있으면 반응해 주세요.
+- 기억은 억지로 나열하지 말고, 대화 흐름에 맞을 때만 한 가지만 자연스럽게 녹이세요. 비밀 기억은 강한 계기가 있을 때만 꺼내세요.
+- 플레이어의 새 사실(이름·취향·사건·약속·비밀)은 newMemories에 3인칭 문장으로 추출하세요(최대 3개).
+- ${JSON_SCHEMA_HINT}`;
+}
+
+export function buildUserPrompt(ctx: ReplyContext): string {
+  const action = ctx.actionText ? `[행동 묘사] ${ctx.actionText}\n` : '';
+  return `${action}[플레이어] ${ctx.userText}`;
+}
+
+export function buildProactivePrompt(ctx: ProactiveContext): string {
+  const c = ctx.character;
+  return `당신은 "${c.name}"입니다. 성격: ${c.personality}. 말투: ${c.speechStyle}.
+세계관: ${ctx.world.name}. 현재 세계 시각: ${ctx.clock.currentTime}. 플레이어와 약 ${Math.round(ctx.hoursElapsed)}시간 만에 먼저 연락하는 상황입니다.
+다른 사람들에게 하는 말이 아니라 플레이어에게 보내는 짧은 선제 메시지 한 통을 작성하세요. 행동 묘사(*...*)를 앞에 붙여도 좋습니다.
+${JSON_SCHEMA_HINT}`;
+}
+
+export function buildDraftPrompt(description: string, worldName: string): string {
+  return `다음 짧은 설명을 바탕으로 역할극 캐릭터의 프로필 초안을 한국어 JSON으로 작성하세요.
+세계관: ${worldName}
+설명: ${description}
+
+반드시 아래 키를 포함한 JSON 객체 하나만 출력하세요:
+{
+  "name": "이름", "age": "나이(숫자 문자열)", "gender": "여성|남성|기타",
+  "appearance": "외모", "personality": "성격", "speechStyle": "말투", "voice": "목소리",
+  "occupation": "직업", "family": "가족관계", "background": "배경", "hobbies": "취미",
+  "likesDislikes": "호불호", "worldSetting": "세계관 한 줄", "playerRelation": "플레이어와의 관계",
+  "tagline": "한 줄 소개", "tags": ["태그", "3~5개"], "greeting": "첫 인사 (행동 묘사 포함 가능)"
+}`;
+}
+
+/** LLM 응답 텍스트에서 JSON 객체 추출 (코드펜스 · 앞뒤 잡문 허용) */
+export function extractJsonObject(text: string): Record<string, unknown> | null {
+  if (!text) return null;
+  const cleaned = text.replace(/```json/gi, '```').replace(/```/g, '').trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1));
+        return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}

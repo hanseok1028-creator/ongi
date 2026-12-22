@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# build outputs
+dist/
+web/dist/
+server/dist/
+shared/dist/
+*.tsbuildinfo
+
+# local database (SQLite)
+server/data/
+*.db
+*.db-wal
+*.db-shm
+
+# env / secrets — API 키는 절대 커밋하지 않는다
+.env
+.env.*
+!.env.example
+
+# logs / screenshots temp
+*.log
+npm-debug.log*
+.DS_Store
+screenshots/*.tmp.png
+test-results/
+playwright-report/

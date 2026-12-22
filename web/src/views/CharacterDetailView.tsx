@@ -1,0 +1,441 @@
+import { useEffect, useState } from 'react';
+import type { CharacterDetailResponse } from '@ai-roleplay/shared';
+import { EMOTION_META, MEMORY_TYPE_META, MEMORY_TYPES } from '@ai-roleplay/shared';
+import { api } from '../api';
+import { Portrait } from '../components/Avatar';
+import {
+  IconBack,
+  IconChat,
+  IconClock,
+  IconHeart,
+  IconMask,
+  IconMemory,
+  IconSpeaker,
+  IconUsers,
+} from '../components/icons';
+import { cx, emotionBars, formatWorldTime, speakText, topEmotionsOf } from '../utils';
+
+interface Props {
+  characterId: string;
+  onBack: () => void;
+  onOpenChat: (conversationId: string) => void;
+  onOpenMemory: (characterId: string) => void;
+}
+
+export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMemory }: Props) {
+  const [detail, setDetail] = useState<CharacterDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 2200);
+  };
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setDetail(await api.character(characterId));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    window.scrollTo({ top: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [characterId]);
+
+  const toggleFavorite = async () => {
+    if (!detail) return;
+    try {
+      const updated = await api.toggleFavorite(detail.character.id);
+      setDetail({ ...detail, character: { ...detail.character, isFavorite: updated.isFavorite } });
+      flash(updated.isFavorite ? '즐겨찾기에 추가했어요' : '즐겨찾기에서 뺐어요');
+    } catch (e) {
+      flash((e as Error).message);
+    }
+  };
+
+  const startChat = async () => {
+    if (!detail || busy) return;
+    setBusy(true);
+    try {
+      const conv = await api.createConversation(detail.character.id);
+      onOpenChat(conv.id);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const playVoice = () => {
+    if (!detail) return;
+    const text = detail.character.voiceSettings?.sampleLine || detail.character.greeting.replace(/\*[^*]+\*/g, '');
+    const ok = speakText(text, {
+      rate: detail.character.voiceSettings?.speed === '빠름' ? 1.15 : detail.character.voiceSettings?.speed === '느림' ? 0.88 : 1,
+      pitch: detail.character.voiceSettings?.pitch === '높음' ? 1.15 : detail.character.voiceSettings?.pitch === '낮음' ? 0.85 : 1,
+    });
+    flash(ok ? '기기 음성으로 목소리를 재생했어요 (웹 음성 합성)' : '이 기기에서는 음성 합성을 지원하지 않아요');
+  };
+
+  if (loading) {
+    return (
+      <div className="page page-with-nav">
+        <div className="loading-block">
+          <div className="spinner" />
+          캐릭터 프로필을 불러오는 중…
+        </div>
+      </div>
+    );
+  }
+  if (error || !detail) {
+    return (
+      <div className="page page-with-nav">
+        <div className="back-row">
+          <button className="back-btn" onClick={onBack} aria-label="뒤로">
+            <IconBack size={20} />
+          </button>
+        </div>
+        <div className="error-banner">{error ?? '캐릭터를 찾을 수 없어요.'}</div>
+      </div>
+    );
+  }
+
+  const c = detail.character;
+  const bars = emotionBars(detail.emotions);
+  const top = topEmotionsOf(detail.emotions, 3);
+  const world = detail.world;
+  const clock = formatWorldTime(detail.clock.currentTime);
+
+  return (
+    <div className="page page-with-nav" data-testid="detail-view">
+      {toast && <div className="toast">{toast}</div>}
+
+      <div className="detail-layout">
+        <div className="detail-side">
+          <div className="detail-hero">
+            <Portrait name={c.name} imageUrl={c.imageUrl} color={c.color} className="hero-img" emoji={world.emoji} />
+            <div className="hero-actions">
+              <button className="btn-icon" onClick={onBack} aria-label="뒤로" data-testid="detail-back">
+                <IconBack size={20} />
+              </button>
+              <button
+                className={cx('btn-icon', c.isFavorite && 'active')}
+                onClick={toggleFavorite}
+                aria-label="즐겨찾기"
+                data-testid="detail-fav"
+              >
+                <IconHeart size={19} filled={c.isFavorite} />
+              </button>
+            </div>
+            <div className="hero-body">
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="badge badge-world">
+                  {world.emoji} {world.name}
+                </span>
+                <span className="badge badge-accent">독립 세계관 · 기억 격리</span>
+              </div>
+              <h1>{c.name}</h1>
+              <div className="hero-meta">
+                <span>{c.age}</span>
+                <span className="sep">·</span>
+                <span>{c.gender}</span>
+                <span className="sep">·</span>
+                <span>{c.occupation}</span>
+              </div>
+              <div className="hero-tagline">{c.tagline}</div>
+              <div className="hero-tags">
+                {c.tags.map((t) => (
+                  <span key={t} className="badge badge-soft">
+                    #{t}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="detail-cta">
+            <button className="btn btn-primary" onClick={startChat} disabled={busy} data-testid="start-chat">
+              <IconChat size={19} />
+              {busy ? '대화 준비 중…' : '대화 시작하기'}
+            </button>
+            <button className="btn btn-secondary" onClick={() => onOpenMemory(c.id)} data-testid="open-memory">
+              <IconMemory size={18} />
+              기억 관리
+            </button>
+          </div>
+
+          <div className="card" style={{ marginTop: 12, padding: '13px 16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700, color: 'var(--text-2)' }}>
+                <IconClock size={15} style={{ color: 'var(--violet-2)' }} />
+                {world.name} 세계 시각
+              </div>
+              <span className="badge badge-soft">
+                {clock.date} {clock.weekday} {clock.time}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="card">
+            <div className="section-head" style={{ margin: '0 0 6px' }}>
+              <h2 className="section-title">
+                <IconMask size={17} style={{ color: '#f0abfc' }} /> 프로필
+              </h2>
+              <span className="badge badge-soft">14필드 직접 제작 지원</span>
+            </div>
+            <dl className="info-list">
+              <div className="info-row">
+                <dt>외모</dt>
+                <dd>{c.appearance || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>성격</dt>
+                <dd>{c.personality || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>말투</dt>
+                <dd className="quote">{c.speechStyle || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>목소리</dt>
+                <dd style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span>{c.voice || '—'}</span>
+                  <button className="mem-icon-btn" onClick={playVoice} data-testid="voice-sample">
+                    <IconSpeaker size={13} /> 미리듣기
+                  </button>
+                </dd>
+              </div>
+              <div className="info-row">
+                <dt>직업</dt>
+                <dd>{c.occupation || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>가족관계</dt>
+                <dd>{c.family || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>배경</dt>
+                <dd>{c.background || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>취미</dt>
+                <dd>{c.hobbies || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>호불호</dt>
+                <dd>{c.likesDislikes || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>세계관</dt>
+                <dd>{c.worldSetting || world.description}</dd>
+              </div>
+              <div className="info-row">
+                <dt>플레이어 관계</dt>
+                <dd>{c.playerRelation || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>첫 인사</dt>
+                <dd className="quote">{c.greeting || '—'}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="card" style={{ marginTop: 12 }} data-testid="emotion-card">
+            <div className="section-head" style={{ margin: '0 0 10px' }}>
+              <h2 className="section-title">
+                💞 감정 상태 <span className="count">18종 · 0~100 누적</span>
+              </h2>
+              <span className="badge badge-soft">대화할수록 변화</span>
+            </div>
+            <div className="emotion-summary">
+              {top.map((e) => (
+                <span key={e.key} className="emotion-top-pill" style={{ color: e.color }}>
+                  {e.emoji} {e.label} <b style={{ color: 'var(--text)' }}>{e.value}</b>
+                </span>
+              ))}
+              {detail.emotions.lastTrigger && (
+                <span className="badge badge-soft">최근 자극: {detail.emotions.lastTrigger}</span>
+              )}
+            </div>
+            <div className="emotion-grid">
+              {bars.map((e) => (
+                <div className="emotion-item" key={e.key} data-testid={`emotion-${e.key}`}>
+                  <div className="ei-head">
+                    <span className="ei-name">
+                      <span>{e.emoji}</span> {e.label}
+                    </span>
+                    <span className="ei-val">{e.value}</span>
+                  </div>
+                  <div className="emotion-bar">
+                    <span style={{ width: `${Math.max(2, e.value)}%`, background: e.color, color: e.color }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="field-hint" style={{ marginTop: 12 }}>
+              감정은 대화의 말투·행동에 따라 규칙 렉시콘과 외부 LLM(연결 시)이 함께 누적하며, 베이스라인으로 천천히 회귀합니다.
+            </p>
+          </div>
+
+          <div className="card" style={{ marginTop: 12 }} data-testid="relation-card">
+            <div className="section-head" style={{ margin: '0 0 10px' }}>
+              <h2 className="section-title">
+                <IconUsers size={17} style={{ color: '#fda4af' }} /> 관계 <span className="count">{detail.relations.length}</span>
+              </h2>
+              <span className="badge badge-soft">{world.name} 내 독립 관계</span>
+            </div>
+            {detail.relations.length === 0 ? (
+              <p className="field-hint">
+                아직 등록된 관계가 없어요. 같은 세계관에 캐릭터가 더 생기면 친구·라이벌·가족 같은 독립 관계가 이어집니다.
+              </p>
+            ) : (
+              <div className="relation-list">
+                {detail.relations.map((r) => (
+                  <div className="relation-card" key={r.id}>
+                    <div className="relation-top">
+                      <div className="relation-names">
+                        <span>{r.fromName ?? '?'}</span>
+                        <span style={{ color: 'var(--faint)' }}>→</span>
+                        <span>{r.toName ?? '?'}</span>
+                      </div>
+                      <span className="relation-type">{r.relationType}</span>
+                    </div>
+                    <p className="relation-summary">{r.summary}</p>
+                    <div className="relation-meters">
+                      <div className="rm">
+                        친밀도 <b>{r.intimacy}</b>
+                        <div className="emotion-bar">
+                          <span style={{ width: `${r.intimacy}%`, background: '#f472b6', color: '#f472b6' }} />
+                        </div>
+                      </div>
+                      <div className="rm">
+                        신뢰 <b>{r.trust}</b>
+                        <div className="emotion-bar">
+                          <span style={{ width: `${r.trust}%`, background: '#34d399', color: '#34d399' }} />
+                        </div>
+                      </div>
+                      <div className="rm">
+                        갈등 <b>{r.conflict}</b>
+                        <div className="emotion-bar">
+                          <span style={{ width: `${r.conflict}%`, background: '#f43f5e', color: '#f43f5e' }} />
+                        </div>
+                      </div>
+                    </div>
+                    {r.recentEvent && <div className="relation-recent">최근 공동 사건: {r.recentEvent}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="card" style={{ marginTop: 12 }} data-testid="memory-summary-card">
+            <div className="section-head" style={{ margin: '0 0 10px' }}>
+              <h2 className="section-title">
+                <IconMemory size={17} style={{ color: '#c4b5fd' }} /> 기억 <span className="count">{detail.memoryCounts.total}</span>
+              </h2>
+              <button className="section-link" onClick={() => onOpenMemory(c.id)} data-testid="detail-memory-link">
+                기억 관리 →
+              </button>
+            </div>
+            <div className="mem-summary-grid">
+              {MEMORY_TYPES.map((t) => {
+                const meta = MEMORY_TYPE_META[t];
+                return (
+                  <button
+                    key={t}
+                    className="mem-summary-chip"
+                    style={{ borderColor: detail.memoryCounts[t] > 0 ? `${meta.color}55` : undefined }}
+                    onClick={() => onOpenMemory(c.id)}
+                    data-testid={`mem-summary-${t}`}
+                  >
+                    <span className="emoji">{meta.emoji}</span>
+                    <span className="label">{meta.label}</span>
+                    <span className="num" style={{ color: meta.color }}>
+                      {detail.memoryCounts[t] ?? 0}
+                    </span>
+                  </button>
+                );
+              })}
+              <div className="mem-summary-chip" style={{ background: 'var(--grad-soft)' }}>
+                <span className="emoji">🧠</span>
+                <span className="label">잠금/고정</span>
+                <span className="num">
+                  {detail.memories.filter((m) => m.locked).length}/{detail.memories.filter((m) => m.pinned).length}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {detail.stories.length > 0 && (
+            <div className="card" style={{ marginTop: 12 }} data-testid="story-card">
+              <div className="section-head" style={{ margin: '0 0 10px' }}>
+                <h2 className="section-title">📖 스토리 아크</h2>
+                <span className="badge badge-soft">선택 분기 · 결말 상태</span>
+              </div>
+              {detail.stories.map((s) => (
+                <div className="story-card" key={s.id}>
+                  <div className="story-head">
+                    <div className="story-title">{s.title}</div>
+                    <span className={cx('badge', s.status === 'completed' ? 'badge-soft' : 'badge-accent')}>
+                      {s.status === 'completed' ? '완결' : s.status === 'paused' ? '휴식' : `진행 중 · ${s.currentChapter}장`}
+                    </span>
+                  </div>
+                  <p className="story-premise">{s.premise}</p>
+                  <div className="story-branches">
+                    {s.branches.map((b) => (
+                      <div key={b.chapter} className={cx('story-branch', (b.taken || b.chapter <= s.currentChapter) && 'taken')}>
+                        <b>{b.chapter}장</b>
+                        <span>
+                          <strong style={{ color: 'var(--text)' }}>{b.label}</strong> — {b.description}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {detail.schedules.length > 0 && (
+            <div className="card" style={{ marginTop: 12 }}>
+              <div className="section-head" style={{ margin: '0 0 10px' }}>
+                <h2 className="section-title">
+                  <IconClock size={17} style={{ color: '#7dd3fc' }} /> 캐릭터 일정
+                </h2>
+                <span className="badge badge-soft">오프라인 사건 로그와 연동</span>
+              </div>
+              <div className="schedule-list">
+                {detail.schedules.map((s) => (
+                  <div className="schedule-item" key={s.id}>
+                    <span className="sch-time">
+                      {s.timeStart} – {s.timeEnd}
+                    </span>
+                    <span className="sch-act">{s.activity}</span>
+                    <span className="sch-loc">
+                      {s.location} · {s.days}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <p style={{ fontSize: 11, color: 'var(--faint)', textAlign: 'center', marginTop: 18, lineHeight: 1.6 }}>
+            {c.name} · {EMOTION_META[top[0]?.key ?? 'joy'].label} 우세 · 엔진: {detail.character.voiceSettings?.timbre || '기본 음색'}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

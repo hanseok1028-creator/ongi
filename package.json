@@ -1,0 +1,25 @@
+{
+  "name": "ai-roleplay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ZETA 스타일 AI 캐릭터 대화 · 자유 역할극 플랫폼 (모노레포: shared / server / web)",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "build:shared": "npm run build -w shared",
+    "dev": "npm run build:shared && node scripts/dev.mjs",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build:shared && npm run build -w server && npm run build -w web",
+    "start": "node --experimental-sqlite server/dist/index.js",
+    "typecheck": "npm run build:shared && npm run typecheck -w server && npm run typecheck -w web",
+    "db:reset": "node --experimental-sqlite scripts/reset-db.mjs",
+    "verify": "python3 scripts/verify.py"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

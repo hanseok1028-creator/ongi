@@ -1,0 +1,262 @@
+import {
+  EMOTIONS,
+  WORLD_PRESETS,
+  type AIMeta,
+  type AIEngineKind,
+  type CharacterDraft,
+  type EmotionKey,
+  type MessageChoice,
+  type VoiceMeta,
+} from '@ai-roleplay/shared';
+import { aiConfig } from '../config.js';
+import { dominantEmotion } from './emotion.js';
+import { LocalMemoryEngineProvider } from './local-engine.js';
+import {
+  buildDraftPrompt,
+  buildProactivePrompt,
+  buildSystemPrompt,
+  buildUserPrompt,
+  extractJsonObject,
+} from './prompt.js';
+import type { LLMProvider, ProactiveContext, ProactiveResult, ReplyContext, ReplyResult } from './types.js';
+
+export type { LLMProvider, ProactiveContext, ProactiveResult, ReplyContext, ReplyResult } from './types.js';
+
+const localProvider = new LocalMemoryEngineProvider();
+
+const EXT_LABELS: Record<Exclude<AIEngineKind, 'local'>, string> = {
+  openai: 'OpenAI API',
+  anthropic: 'Anthropic Claude API',
+  gemini: 'Google Gemini API',
+};
+
+function timeoutSignal(ms = 25_000): AbortSignal {
+  if (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal) {
+    return AbortSignal.timeout(ms);
+  }
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), ms);
+  return ctrl.signal;
+}
+
+/**
+ * 외부 LLM 어댑터 (OpenAI / Anthropic / Gemini).
+ * - 서버 환경변수 AI_API_KEY 가 있을 때만 활성화된다. 키는 서버 프로세스 밖으로 나가지 않는다.
+ * - 응답이 실패하거나 JSON 파싱에 실패하면 상위 레이어(chatService)가 로컬 엔진으로 자동 폴백한다.
+ * - 기억 추출·감정 렉시콘·세계 시계는 외부 모드에서도 로컬 규칙이 안전망으로 함께 동작한다.
+ */
+class ExternalLLMProvider implements LLMProvider {
+  readonly kind: Exclude<AIEngineKind, 'local'>;
+  readonly label: string;
+  readonly model: string;
+  readonly external = true;
+  readonly notice: string;
+  private readonly apiKey: string;
+
+  constructor(kind: Exclude<AIEngineKind, 'local'>, apiKey: string, model: string) {
+    this.kind = kind;
+    this.label = EXT_LABELS[kind];
+    this.model = model;
+    this.apiKey = apiKey;
+    this.notice = `${EXT_LABELS[kind]} 연결됨 · ${model} (실패 시 로컬 메모리 엔진으로 자동 폴백)`;
+  }
+
+  private async callRaw(system: string, user: string): Promise<string> {
+    if (this.kind === 'openai') {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: this.model,
+          temperature: 0.9,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+        }),
+        signal: timeoutSignal(),
+      });
+      if (!res.ok) throw new Error(`openai http ${res.status}`);
+      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      return data.choices?.[0]?.message?.content ?? '';
+    }
+    if (this.kind === 'anthropic') {
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': this.apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: this.model,
+          max_tokens: 900,
+          system,
+          messages: [{ role: 'user', content: user }],
+        }),
+        signal: timeoutSignal(),
+      });
+      if (!res.ok) throw new Error(`anthropic http ${res.status}`);
+      const data = (await res.json()) as { content?: { type: string; text?: string }[] };
+      return (data.content ?? []).map((b) => b.text ?? '').join('');
+    }
+    // gemini
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature: 0.9, responseMimeType: 'application/json' },
+      }),
+      signal: timeoutSignal(),
+    });
+    if (!res.ok) throw new Error(`gemini http ${res.status}`);
+    const data = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+    };
+    return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+  }
+
+  async generateReply(ctx: ReplyContext): Promise<ReplyResult> {
+    const raw = await this.callRaw(buildSystemPrompt(ctx), buildUserPrompt(ctx));
+    const json = extractJsonObject(raw);
+    if (!json || typeof json.content !== 'string' || !json.content.trim()) {
+      throw new Error('LLM 응답 JSON 파싱 실패');
+    }
+    const content = json.content.trim();
+    const actionText = typeof json.actionText === 'string' ? json.actionText.trim() : '';
+    const rawChoices = Array.isArray(json.choices) ? (json.choices as Record<string, unknown>[]) : [];
+    const choices: MessageChoice[] = rawChoices.slice(0, 4).map((c, i) => ({
+      id: `c${i + 1}`,
+      label: String(c.label ?? `선택 ${i + 1}`),
+      text: String(c.text ?? ''),
+      tone: String(c.tone ?? 'honest'),
+      emoji: ['🌱', '😏', '💗', '💬'][i % 4],
+    }));
+    const delta: Partial<Record<EmotionKey, number>> = {};
+    if (json.emotionDelta && typeof json.emotionDelta === 'object') {
+      for (const [k, v] of Object.entries(json.emotionDelta as Record<string, unknown>)) {
+        if ((EMOTIONS as readonly string[]).includes(k) && typeof v === 'number') {
+          delta[k as EmotionKey] = Math.max(-20, Math.min(20, v));
+        }
+      }
+    }
+    const dom = dominantEmotion(ctx.emotions);
+    const voiceMeta: VoiceMeta = {
+      tone: String(json.voiceTone ?? dom.key),
+      emotion: dom.key,
+      speed: 1,
+      pitch: 1,
+      durationSec: Math.max(1, Math.round(content.replace(/\s/g, '').length / 5.5)),
+      speakText: content,
+    };
+    const extraMemories = Array.isArray(json.newMemories)
+      ? (json.newMemories as Record<string, unknown>[]).map((m) => ({
+          type: String(m.type ?? 'short_term'),
+          content: String(m.content ?? ''),
+          importance: typeof m.importance === 'number' ? m.importance : undefined,
+          keywords: Array.isArray(m.keywords) ? m.keywords.map(String) : undefined,
+        }))
+      : [];
+    // 외부 LLM이 고른 기억 id는 알 수 없으므로 상위 1개(점수 최상위)를 사용한 것으로 기록
+    const usedMemoryIds = ctx.memories.length > 0 ? [ctx.memories[0].id] : [];
+    return {
+      content,
+      actionText,
+      choices: choices.length > 0 ? choices : localProvider.generateReplySync(ctx).choices,
+      voiceMeta,
+      usedMemoryIds,
+      engine: this.kind,
+      extraMemories,
+    };
+  }
+
+  async generateProactive(ctx: ProactiveContext): Promise<ProactiveResult> {
+    try {
+      const raw = await this.callRaw(buildProactivePrompt(ctx), '지금 선제 메시지를 보내세요.');
+      const json = extractJsonObject(raw);
+      if (json && typeof json.content === 'string' && json.content.trim()) {
+        return {
+          content: json.content.trim(),
+          actionText: typeof json.actionText === 'string' ? json.actionText.trim() : '',
+          engine: this.kind,
+        };
+      }
+    } catch {
+      /* 폴백 */
+    }
+    return localProvider.generateProactive(ctx);
+  }
+
+  async draftCharacter(description: string, worldSlug?: string): Promise<CharacterDraft> {
+    const preset = WORLD_PRESETS.find((w) => w.slug === worldSlug) ?? WORLD_PRESETS[WORLD_PRESETS.length - 1];
+    try {
+      const raw = await this.callRaw(buildDraftPrompt(description, preset.name), '캐릭터 초안 JSON만 출력하세요.');
+      const json = extractJsonObject(raw);
+      if (json && typeof json.name === 'string') {
+        return {
+          name: json.name,
+          age: String(json.age ?? ''),
+          gender: String(json.gender ?? ''),
+          appearance: String(json.appearance ?? ''),
+          personality: String(json.personality ?? ''),
+          speechStyle: String(json.speechStyle ?? ''),
+          voice: String(json.voice ?? ''),
+          occupation: String(json.occupation ?? ''),
+          family: String(json.family ?? ''),
+          background: String(json.background ?? ''),
+          hobbies: String(json.hobbies ?? ''),
+          likesDislikes: String(json.likesDislikes ?? ''),
+          worldSetting: String(json.worldSetting ?? preset.name),
+          playerRelation: String(json.playerRelation ?? ''),
+          tagline: String(json.tagline ?? ''),
+          tags: Array.isArray(json.tags) ? json.tags.map(String) : [],
+          greeting: String(json.greeting ?? ''),
+          color: preset.accent,
+          worldSlug: preset.slug,
+          reasoning: `${this.label}(${this.model}) 생성 초안`,
+        };
+      }
+    } catch {
+      /* 폴백 */
+    }
+    const local = await localProvider.draftCharacter(description, worldSlug);
+    return { ...local, reasoning: `${local.reasoning} · 외부 LLM 호출 실패로 로컬 초안 사용` };
+  }
+}
+
+export function getProvider(): LLMProvider {
+  const { apiKey, provider, model } = aiConfig();
+  if (!apiKey) return localProvider;
+  if (provider === 'openai' || provider === 'anthropic' || provider === 'gemini') {
+    return new ExternalLLMProvider(provider, apiKey, model);
+  }
+  return localProvider;
+}
+
+export function getLocalProvider(): LocalMemoryEngineProvider {
+  return localProvider;
+}
+
+export function getAIMeta(): AIMeta {
+  const provider = getProvider();
+  return {
+    engine: provider.kind,
+    engineLabel: provider.label,
+    externalConnected: provider.external,
+    model: provider.model,
+    notice: provider.notice,
+    limits: [
+      '외부 AI 미연결 시 응답·기억 추출·감정 변화·초안 생성은 규칙 기반 로컬 메모리 엔진이 즉시 처리합니다.',
+      '음성 재생은 외부 TTS API 대신 기기(브라우저) 음성 합성을 사용하며, 음성 메타데이터만 저장합니다.',
+      '이미지 생성은 외부 이미지 API 미연결 상태로, 캐릭터 이미지는 지정 URL 또는 기본 아바타로 표시됩니다.',
+    ],
+    serverTime: new Date().toISOString(),
+  };
+}
