@@ -214,6 +214,8 @@ export type WorldClockMode = 'realtime' | 'fast' | 'paused';
 
 export interface WorldClock {
   worldId: string;
+  /** 8단계: 사용자별 격리 시계의 소유자 */
+  userId?: string;
   mode: WorldClockMode;
   timeScale: number;
   currentTime: string;
@@ -225,12 +227,20 @@ export interface WorldEvent {
   worldId: string;
   characterId: string | null;
   conversationId: string | null;
-  type: 'proactive_message' | 'offline_event' | 'world_event' | 'schedule' | 'story';
+  type:
+    | 'proactive_message'
+    | 'offline_event'
+    | 'world_event'
+    | 'schedule'
+    | 'story'
+    | 'autonomous_event'
+    | 'secret_reveal';
   title: string;
   description: string;
   occurredAt: string;
   acknowledged: boolean;
   characterName?: string;
+  userId?: string | null;
 }
 
 export interface CharacterSchedule {
@@ -401,6 +411,18 @@ export interface CharacterRelation {
   updatedAt: string;
   fromName?: string;
   toName?: string;
+  /** 7단계: 사용자별 오버라이드 행이면 userId, 시드 기본값이면 null */
+  userId?: string | null;
+  /** 7단계: 사용자가 직접 편집/대화로 갱신한 사용자별 오버라이드 여부 */
+  isOverride?: boolean;
+  /** 7단계: 오버라이드가 감싸는 시드 기본 관계 id */
+  baseRelationId?: string | null;
+  /** 7단계: 상태 배지 (절친/라이벌/어색/연인 후보 …) */
+  badge?: RelationBadge;
+  /** 7단계: 이 관계의 최근 공동 사건/변화 로그 */
+  recentEvents?: RelationEvent[];
+  /** 7단계: 원본 시드 기본값 (오버라이드 시 비교·복원용) */
+  base?: Pick<CharacterRelation, 'intimacy' | 'trust' | 'conflict' | 'relationType' | 'summary' | 'recentEvent'> | null;
 }
 
 export interface Memory {
@@ -416,6 +438,8 @@ export interface Memory {
   pinned: boolean;
   locked: boolean;
   accessScope: MemoryAccessScope;
+  /** 7단계: 비밀을 공유해도 되는 다른 캐릭터 id 허용 목록 (기본 []) */
+  sharedWith: string[];
   conflictFlag: boolean;
   sourceMessageId: string | null;
   createdAt: string;
@@ -514,6 +538,13 @@ export interface StageState {
   location: string;
   mood: string;
   moodLabel: string;
+  /** 8단계: 세계 시각 기준 시간대 · 현재 일정 활동 · 시간대 기분 */
+  timeOfDay: 'morning' | 'afternoon' | 'evening' | 'night';
+  timeOfDayLabel: string;
+  timeMoodLabel: string;
+  activity: string;
+  scheduleLocation?: string | null;
+  nextSchedule?: { timeStart: string; timeEnd: string; activity: string; location: string } | null;
 }
 
 export type EmotionState = Record<EmotionKey, number> & {
@@ -779,6 +810,12 @@ export interface SendMessageResponse {
   /** 6단계: 이번 턴에 자동 요약이 생성되었으면 포함 */
   summary?: ConversationSummary | null;
   summaryMemories?: Memory[];
+  /** 7단계: 대화 중 다른 캐릭터 언급/칭찬/험담/약속으로 갱신된 관계 변화 */
+  relationUpdates?: RelationUpdateNotice[];
+  /** 7단계: 비밀 공개 조건을 충족해 드러난 비밀 ("비밀이 드러났어요!") */
+  secretReveals?: SecretRevealNotice[];
+  /** 7단계: 이번 턴 비밀 접근 제어 요약 */
+  secretGate?: { lockedCount: number; revealedCount: number; blockedOtherCount: number };
 }
 
 export interface RegenerateResponse {
@@ -959,6 +996,12 @@ export interface BackupPayload {
     world_clock: unknown[];
     character_schedules: unknown[];
     stories: unknown[];
+    relation_events?: unknown[];
+    secret_reveals?: unknown[];
+    group_conversations?: unknown[];
+    group_members?: unknown[];
+    group_messages?: unknown[];
+    user_presence?: unknown[];
   };
 }
 
@@ -1064,6 +1107,343 @@ export const MEMORY_EMBEDDING_WEIGHTS = {
 
 /** 자동 대화 요약 주기 (메시지 수 기준) */
 export const AUTO_SUMMARY_EVERY_MESSAGES = 12;
+
+/* ────────────────────────────────────────────────────────────
+ * 7단계: 독립 캐릭터 관계 심화 · 비밀 접근 제어(Secret Gate)
+ * ──────────────────────────────────────────────────────────── */
+export type RelationBadgeKey =
+  | 'best_friends'
+  | 'lover_candidate'
+  | 'rival'
+  | 'awkward'
+  | 'trusted'
+  | 'tense'
+  | 'acquaintance';
+
+export interface RelationBadge {
+  key: RelationBadgeKey;
+  label: string;
+  emoji: string;
+  color: string;
+  description: string;
+}
+
+export const RELATION_BADGE_META: Record<RelationBadgeKey, RelationBadge> = {
+  best_friends: {
+    key: 'best_friends',
+    label: '절친',
+    emoji: '🤝',
+    color: '#34D399',
+    description: '친밀도와 신뢰가 높고 갈등이 낮은 절친 사이',
+  },
+  lover_candidate: {
+    key: 'lover_candidate',
+    label: '연인 후보',
+    emoji: '💗',
+    color: '#F472B6',
+    description: '친밀도·신뢰가 높고 설렘/호감 표현이 쌓인 사이',
+  },
+  rival: {
+    key: 'rival',
+    label: '라이벌',
+    emoji: '⚔️',
+    color: '#F43F5E',
+    description: '갈등이 높아 팽팽히 맞서는 라이벌 관계',
+  },
+  awkward: {
+    key: 'awkward',
+    label: '어색',
+    emoji: '😅',
+    color: '#FBBF24',
+    description: '갈등이 쌓여 거리가 생긴 어색한 사이',
+  },
+  trusted: {
+    key: 'trusted',
+    label: '신뢰하는 동료',
+    emoji: '🫱',
+    color: '#60A5FA',
+    description: '신뢰가 두텁고 함께하는 사이',
+  },
+  tense: {
+    key: 'tense',
+    label: '긴장 관계',
+    emoji: '⚡',
+    color: '#FB923C',
+    description: '작은 오해와 갈등이 쌓여 긴장한 사이',
+  },
+  acquaintance: {
+    key: 'acquaintance',
+    label: '지인',
+    emoji: '🙂',
+    color: '#A78BFA',
+    description: '아직 가깝지도 멀지도 않은 기본 관계',
+  },
+};
+
+export type RelationEventKind =
+  | 'praise'
+  | 'gossip'
+  | 'conflict'
+  | 'promise'
+  | 'mention'
+  | 'joint_event'
+  | 'encounter'
+  | 'quarrel'
+  | 'worry'
+  | 'rumor'
+  | 'manual_edit';
+
+export interface RelationEvent {
+  id: string;
+  userId: string;
+  worldId: string;
+  relationId: string | null;
+  fromCharacterId: string;
+  toCharacterId: string;
+  kind: RelationEventKind;
+  summary: string;
+  deltaIntimacy: number;
+  deltaTrust: number;
+  deltaConflict: number;
+  source: 'conversation' | 'autonomous' | 'manual' | 'system';
+  createdAt: string;
+  fromName?: string;
+  toName?: string;
+}
+
+export interface RelationNode {
+  id: string;
+  name: string;
+  imageUrl: string | null;
+  color: string;
+  tagline: string;
+  secretCount: number;
+  lockedSecretCount: number;
+}
+
+export interface SecretRevealLog {
+  id: string;
+  userId: string;
+  worldId: string;
+  memoryId: string;
+  ownerCharacterId: string;
+  revealedToCharacterId: string | null;
+  conversationId: string | null;
+  conditionType: 'direct_question' | 'trust_threshold' | 'keyword' | 'explicit_share' | 'manual';
+  conditionDetail: string;
+  messageExcerpt: string;
+  createdAt: string;
+  ownerName?: string;
+  revealedToName?: string | null;
+  memoryContent?: string;
+}
+
+export interface SecretGateCharacterSummary {
+  characterId: string;
+  characterName: string;
+  secretCount: number;
+  sharedCount: number;
+  lockedCount: number;
+  revealedCount: number;
+}
+
+export interface SecretGateOverview {
+  worldId: string;
+  characters: SecretGateCharacterSummary[];
+  reveals: SecretRevealLog[];
+  totalSecrets: number;
+  blockedBetweenCharacters: number;
+}
+
+export interface SecretItemView {
+  id: string;
+  characterId: string;
+  content: string | null;
+  redacted: boolean;
+  label: string;
+  keywords: string[];
+  importance: number;
+  sharedWith: string[];
+  revealedToPlayer: boolean;
+  createdAt: string;
+}
+
+export interface CharacterSecretsResponse {
+  characterId: string;
+  characterName: string;
+  viewerCharacterId: string | null;
+  viewerName?: string;
+  isSelf: boolean;
+  secrets: SecretItemView[];
+  blockedCount: number;
+}
+
+export interface WorldRelationsResponse {
+  world: World;
+  nodes: RelationNode[];
+  relations: CharacterRelation[];
+  events: RelationEvent[];
+  secretGate: SecretGateOverview;
+  updatedAt: string;
+}
+
+export interface RelationPatchRequest {
+  intimacy?: number;
+  trust?: number;
+  conflict?: number;
+  relationType?: string;
+  summary?: string;
+  recentEvent?: string | null;
+}
+
+export interface RelationPatchResponse {
+  ok: boolean;
+  relation: CharacterRelation;
+  overridden: boolean;
+  base: CharacterRelation | null;
+}
+
+export interface RelationUpdateNotice {
+  relationId: string;
+  worldId: string;
+  fromCharacterId: string;
+  toCharacterId: string;
+  fromName: string;
+  toName: string;
+  kind: RelationEventKind;
+  summary: string;
+  deltaIntimacy: number;
+  deltaTrust: number;
+  deltaConflict: number;
+  intimacy: number;
+  trust: number;
+  conflict: number;
+  badge: RelationBadge;
+}
+
+export interface SecretRevealNotice {
+  memoryId: string;
+  title: string;
+  label: '비밀이 드러났어요!';
+  content: string;
+  conditionType: SecretRevealLog['conditionType'];
+  conditionDetail: string;
+  revealedAt: string;
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 8단계: 미접속 자율 사건 · 사용자별 시계 · 단체 대화
+ * ──────────────────────────────────────────────────────────── */
+export interface OfflineSummaryEvent extends WorldEvent {
+  worldName?: string;
+  worldEmoji?: string;
+  characterName?: string;
+}
+
+export interface OfflineSummaryResponse {
+  total: number;
+  unacknowledged: number;
+  title: string;
+  events: OfflineSummaryEvent[];
+  byWorld: { worldId: string; worldName: string; emoji: string; count: number }[];
+  generated?: number;
+  lastSeenAt: string | null;
+  checkedAt: string;
+}
+
+export interface AutonomousSimulateResponse {
+  clock: WorldClock;
+  generatedEvents: number;
+  generatedMemories: number;
+  generatedProactive: number;
+  relationUpdates: RelationUpdateNotice[];
+  offlineSummary: OfflineSummaryResponse;
+}
+
+export interface GroupMember {
+  characterId: string;
+  name: string;
+  imageUrl: string | null;
+  color: string;
+  tagline: string;
+  sortOrder: number;
+  memoryCount?: number;
+  secretBlockedCount?: number;
+}
+
+export interface GroupConversation {
+  id: string;
+  userId: string;
+  worldId: string;
+  title: string;
+  mode: ChatMode;
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt: string;
+  members: GroupMember[];
+  world?: World;
+  lastMessagePreview?: string;
+  lastMessageRole?: 'user' | 'character' | 'system';
+  lastSpeakerName?: string;
+  messageCount?: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  role: 'user' | 'character' | 'system';
+  characterId: string | null;
+  characterName: string;
+  content: string;
+  actionText: string;
+  thought: string;
+  emotionDelta: Partial<Record<EmotionKey, number>>;
+  memoriesUsed: MemoryHitBrief[];
+  secretReveal: boolean;
+  createdAt: string;
+}
+
+export interface GroupSecretGateMember {
+  memberId: string;
+  memberName: string;
+  blockedSecrets: number;
+  ownHiddenSecrets: number;
+  allowedSecrets: number;
+}
+
+export interface GroupDetailResponse {
+  group: GroupConversation;
+  world: World;
+  members: GroupMember[];
+  messages: GroupMessage[];
+  relations: CharacterRelation[];
+  secretGate: GroupSecretGateMember[];
+  clock: WorldClock;
+}
+
+export interface GroupCreateRequest {
+  characterIds: string[];
+  title?: string;
+  mode?: ChatMode;
+}
+
+export interface GroupSendResponse {
+  group: GroupConversation;
+  userMessage: GroupMessage;
+  replies: GroupMessage[];
+  secretGate: {
+    blockedSecrets: number;
+    perMember: {
+      characterId: string;
+      characterName: string;
+      blockedSecrets: number;
+      allowedSecrets: number;
+      usedMemoryIds: string[];
+      relationHints: { otherId: string; otherName: string; badge: RelationBadge; intimacy: number; trust: number; conflict: number }[];
+    }[];
+  };
+  clock: WorldClock;
+}
 
 export const APP_NAME = 'ZETA';
 export const APP_TAGLINE = 'AI 캐릭터 · 자유 역할극';

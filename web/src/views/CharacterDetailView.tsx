@@ -460,7 +460,18 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                         <span style={{ color: 'var(--faint)' }}>→</span>
                         <span>{r.toName ?? '?'}</span>
                       </div>
-                      <span className="relation-type">{r.relationType}</span>
+                      <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className="relation-type">{r.relationType}</span>
+                        {r.badge && (
+                          <span
+                            className="badge"
+                            data-testid={`detail-relation-badge-${r.id}`}
+                            style={{ background: `${r.badge.color}22`, color: r.badge.color, border: `1px solid ${r.badge.color}55` }}
+                          >
+                            {r.badge.emoji} {r.badge.label}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="relation-summary">{r.summary}</p>
                     <div className="relation-meters">
@@ -484,6 +495,11 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                       </div>
                     </div>
                     {r.recentEvent && <div className="relation-recent">최근 공동 사건: {r.recentEvent}</div>}
+                    {(r.recentEvents ?? []).slice(0, 2).map((ev) => (
+                      <div className="relation-recent" key={ev.id}>
+                        {ev.summary} · 친밀도 {ev.deltaIntimacy >= 0 ? '+' : ''}{ev.deltaIntimacy} · 신뢰 {ev.deltaTrust >= 0 ? '+' : ''}{ev.deltaTrust} · 갈등 {ev.deltaConflict >= 0 ? '+' : ''}{ev.deltaConflict}
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>

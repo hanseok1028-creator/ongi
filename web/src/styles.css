@@ -4329,3 +4329,569 @@ button.meta-chip:hover {
   flex: 1;
   min-width: 0;
 }
+
+/* ══════════════════════════════════════════════════════════
+   7~8단계: 관계 그래프 · 비밀 금고 · 미접속 자율 사건 배너 · 단체 대화
+   ══════════════════════════════════════════════════════════ */
+
+/* ── 미접속 자율 사건 배너 ── */
+.offline-banner {
+  margin: 4px 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.13), rgba(139, 92, 246, 0.12));
+  overflow: hidden;
+}
+.offline-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  color: var(--text);
+}
+.ob-icon {
+  font-size: 21px;
+  flex-shrink: 0;
+}
+.ob-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ob-body strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #fde68a;
+}
+.ob-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.4;
+}
+.ob-chevron {
+  font-size: 10px;
+  color: var(--muted);
+}
+.offline-event-list {
+  border-top: 1px solid rgba(251, 191, 36, 0.2);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.offline-event-item {
+  display: flex;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.oe-emoji {
+  font-size: 17px;
+  flex-shrink: 0;
+}
+.oe-body {
+  flex: 1;
+  min-width: 0;
+}
+.oe-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.oe-world {
+  color: var(--text-2);
+  font-weight: 700;
+}
+.oe-char {
+  color: #fda4af;
+  font-weight: 700;
+}
+.oe-time {
+  margin-left: auto;
+  color: var(--faint);
+}
+.oe-title {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+.oe-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.oe-link {
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--violet-2);
+}
+.offline-banner-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+/* ── 7단계: 관계 그래프 & 비밀 금고 ── */
+.relations-panel {
+  padding-bottom: 16px;
+}
+.relation-graph-wrap {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: radial-gradient(circle at 50% 35%, rgba(139, 92, 246, 0.16), rgba(10, 10, 17, 0.4) 70%);
+  padding: 8px 8px 6px;
+  margin-bottom: 12px;
+}
+.relation-graph {
+  width: 100%;
+  height: auto;
+  display: block;
+  max-height: 260px;
+}
+.graph-edge-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: #0b0b13;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.graph-node-initial {
+  font-size: 20px;
+  font-weight: 800;
+}
+.graph-node-name {
+  font-size: 10.5px;
+  font-weight: 800;
+  fill: var(--text);
+  paint-order: stroke;
+  stroke: #0b0b13;
+  stroke-width: 3px;
+}
+.graph-node-secret {
+  font-size: 8.5px;
+  fill: var(--muted);
+}
+.rel-panel-card.overridden {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.relation-event-log {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-top: 1px dashed var(--border);
+  padding-top: 7px;
+}
+.relation-event-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.re-delta {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4b5fd;
+  font-weight: 800;
+  font-size: 9.5px;
+}
+.re-summary {
+  flex: 1;
+  min-width: 140px;
+  color: var(--text-2);
+}
+.re-time {
+  color: var(--faint);
+  font-size: 9.5px;
+  flex-shrink: 0;
+}
+.relation-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.rel-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.rel-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 700;
+}
+.rel-edit-field .input {
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+.secret-gate-section {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.secret-gate-chars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.sg-char {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.sg-char b {
+  color: var(--text);
+}
+.sg-locked {
+  color: #fda4af;
+  font-weight: 700;
+}
+.secret-viewer-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.secret-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.secret-item {
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+}
+.secret-item.redacted {
+  border-color: rgba(244, 63, 94, 0.4);
+  background: rgba(244, 63, 94, 0.07);
+}
+.si-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+.si-content {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.secret-item.redacted .si-content {
+  color: #fda4af;
+  font-weight: 700;
+}
+.secret-share-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-top: 8px;
+}
+.secret-reveal-log {
+  margin-top: 12px;
+}
+.secret-reveal-item {
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(244, 63, 94, 0.08);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  margin-bottom: 6px;
+}
+.sr-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+}
+.sr-who {
+  color: var(--text);
+  font-weight: 800;
+}
+.sr-detail {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: #fda4af;
+  font-weight: 700;
+}
+.sr-excerpt {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* ── 8단계: 단체 대화 목록/모달/화면 ── */
+.conv-top-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.group-room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.conv-card.group-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(34, 211, 238, 0.06));
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  text-align: left;
+  color: var(--text);
+}
+.group-card-avatars {
+  display: flex;
+  flex-shrink: 0;
+}
+.group-card-avatars > * {
+  margin-left: -10px;
+  border: 2px solid #14141f;
+  border-radius: 50%;
+}
+.group-card-avatars > *:first-child {
+  margin-left: 0;
+}
+.group-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 2px 6px;
+}
+.group-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.group-pick-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  text-align: left;
+  color: var(--text);
+}
+.group-pick-card.active {
+  border-color: var(--violet-2);
+  background: rgba(139, 92, 246, 0.18);
+}
+.gp-name {
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.gp-tag {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.gp-check {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--violet-2);
+}
+.group-pick-count {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #c4b5fd;
+}
+.empty-inline {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.group-chat-screen .chat-header {
+  gap: 8px;
+}
+.group-header-avatars {
+  display: flex;
+  flex-shrink: 0;
+}
+.group-header-avatar {
+  margin-left: -11px;
+  border: 2px solid #14141f;
+  border-radius: 50%;
+}
+.group-header-avatar:first-child {
+  margin-left: 0;
+}
+.group-secret-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+}
+.group-secret-gate,
+.group-relations {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(244, 63, 94, 0.06);
+}
+.group-relations {
+  background: rgba(139, 92, 246, 0.07);
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.gsg-title {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fda4af;
+}
+.gsg-chip {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  border: 1px solid rgba(244, 63, 94, 0.3);
+  background: rgba(244, 63, 94, 0.1);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.gsg-chip b {
+  color: var(--text);
+}
+.group-relation-chip {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+}
+.group-system-msg {
+  align-self: center;
+  margin: 8px auto 12px;
+  padding: 6px 11px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.45;
+  max-width: 92%;
+}
+.group-speaker-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 3px;
+  padding-left: 2px;
+}
+.group-speaker-name {
+  font-size: 11px;
+  font-weight: 800;
+}
+.group-rel-hint {
+  font-size: 9.5px;
+  color: var(--muted);
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+}
+.group-gate-chip {
+  color: #fda4af !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+.group-chat-scroll .msg-row.character .bubble {
+  max-width: 92%;
+}
+
+/* ── 7단계: 1:1 대화 비밀 공개/관계 변화 알림 칩 ── */
+.secret-reveal-chip {
+  margin: 0 0 8px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.22), rgba(251, 146, 60, 0.14));
+  border: 1px solid rgba(244, 63, 94, 0.45);
+}
+.src-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #fecdd3;
+}
+.src-body {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.src-condition {
+  margin-top: 3px;
+  font-size: 10px;
+  color: #fda4af;
+  font-weight: 700;
+}
+.relation-update-chip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 8px;
+}
+.ruc-item {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #c4b5fd;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: rgba(139, 92, 246, 0.16);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  line-height: 1.4;
+}

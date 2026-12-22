@@ -10,7 +10,9 @@ import type {
   MemoryHitBrief,
   Message,
   MessageChoice,
+  RelationUpdateNotice,
   ReplyLength,
+  SecretRevealNotice,
   SendMessageResponse,
   StageState,
 } from '@ai-roleplay/shared';
@@ -130,6 +132,8 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const [streaming, setStreaming] = useState<StreamState | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [summarySheet, setSummarySheet] = useState<ConversationSummary | null>(null);
+  const [secretReveals, setSecretReveals] = useState<SecretRevealNotice[]>([]);
+  const [relationUpdates, setRelationUpdates] = useState<RelationUpdateNotice[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(focusMessageId ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -211,6 +215,20 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const applySendResult = useCallback(
     (res: SendMessageResponse) => {
       setDetail((prev) => (prev ? { ...prev, conversation: res.conversation, stage: res.stage } : prev));
+      /* 7단계: 비밀 공개 / 관계 동적 갱신 알림 칩 */
+      const reveals = res.secretReveals ?? [];
+      setSecretReveals(reveals);
+      if (reveals.length > 0) {
+        flash(`🔓 비밀이 드러났어요! · ${reveals[0].title}`);
+      }
+      const relUpdates = res.relationUpdates ?? [];
+      setRelationUpdates(relUpdates);
+      if (relUpdates.length > 0) {
+        const u = relUpdates[0];
+        flash(
+          `💞 관계 변화: ${u.fromName} → ${u.toName} (${u.badge.emoji} ${u.badge.label}) · 친밀도 ${u.deltaIntimacy >= 0 ? '+' : ''}${u.deltaIntimacy} · 신뢰 ${u.deltaTrust >= 0 ? '+' : ''}${u.deltaTrust} · 갈등 ${u.deltaConflict >= 0 ? '+' : ''}${u.deltaConflict}`,
+        );
+      }
       if (res.extractedMemories.length > 0) {
         const labels = res.extractedMemories.map((m) => MEMORY_TYPE_META[m.type].label);
         flash(`🧠 새 기억 ${res.extractedMemories.length}개 자동 저장 · ${[...new Set(labels)].join(', ')}`);
@@ -737,6 +755,9 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
             <span className="stage-slot" data-testid="stage-location">
               <span className="stage-label">장소</span>📍 {stage.location}
             </span>
+            <span className="stage-slot" data-testid="stage-activity">
+              <span className="stage-label">일정</span>📅 {stage.activity} · {stage.timeOfDayLabel}
+            </span>
             <span className="stage-slot mood">
               <span className="stage-label">기분</span>
               {stage.moodLabel}
@@ -949,6 +970,34 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
 
         <div className="chat-bottom">
           {error && <div className="error-banner">{error}</div>}
+          {secretReveals.length > 0 && (
+            <div className="secret-reveal-chip" data-testid="secret-reveal-chip">
+              <div className="src-head">
+                <strong>🔓 비밀이 드러났어요!</strong>
+                <button className="btn-icon" onClick={() => setSecretReveals([])} aria-label="비밀 알림 닫기" data-testid="secret-reveal-close">
+                  <IconClose size={13} />
+                </button>
+              </div>
+              {secretReveals.map((r) => (
+                <div className="src-body" key={r.memoryId} data-testid="secret-reveal-body">
+                  <b>{r.title}</b>: {r.content}
+                  <div className="src-condition">{r.conditionDetail}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          {relationUpdates.length > 0 && (
+            <div className="relation-update-chip" data-testid="relation-update-chip">
+              {relationUpdates.map((u) => (
+                <span className="ruc-item" key={`${u.relationId}:${u.kind}`}>
+                  💞 {u.fromName} → {u.toName} {u.badge.emoji} {u.badge.label} · 친밀도 {u.deltaIntimacy >= 0 ? '+' : ''}
+                  {u.deltaIntimacy} · 신뢰 {u.deltaTrust >= 0 ? '+' : ''}
+                  {u.deltaTrust} · 갈등 {u.deltaConflict >= 0 ? '+' : ''}
+                  {u.deltaConflict}
+                </span>
+              ))}
+            </div>
+          )}
           {editingMessageId && (
             <div className="edit-banner" data-testid="edit-banner">
               <span>✏️ 메시지 수정 중 — 전송하면 이 지점부터 다시 이어집니다.</span>

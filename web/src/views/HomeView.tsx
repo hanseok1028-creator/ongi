@@ -4,6 +4,7 @@ import { api } from '../api';
 import { CharacterCard } from '../components/CharacterCard';
 import { AccountButton } from '../components/AccountButton';
 import { Portrait } from '../components/Avatar';
+import { OfflineBanner } from '../components/OfflineBanner';
 import { IconClose, IconHeart, IconSearch, IconSparkle } from '../components/icons';
 import { cx } from '../utils';
 
@@ -102,6 +103,8 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Pr
           </span>
         </div>
       </header>
+
+      <OfflineBanner />
 
       <div className="searchbar">
         <IconSearch size={18} />

@@ -2,6 +2,7 @@ import type {
   AIMeta,
   AuthMeResponse,
   AuthResponse,
+  AutonomousSimulateResponse,
   BackupRestoreResponse,
   BranchResponse,
   Character,
@@ -9,6 +10,7 @@ import type {
   CharacterDetailResponse,
   CharacterDraft,
   CharacterListResponse,
+  CharacterSecretsResponse,
   CharacterShareResponse,
   ChatMode,
   Conversation,
@@ -17,6 +19,10 @@ import type {
   EmotionKey,
   EmotionStateRow,
   FormalityMode,
+  GroupConversation,
+  GroupCreateRequest,
+  GroupDetailResponse,
+  GroupSendResponse,
   HealthResponse,
   ImageUploadResponse,
   Memory,
@@ -28,9 +34,14 @@ import type {
   MemorySearchResponse,
   MemoryTimelineResponse,
   MemoryType,
+  OfflineSummaryResponse,
   RegenerateResponse,
+  RelationPatchRequest,
+  RelationPatchResponse,
   ReplyLength,
   RetrievalMode,
+  SecretGateOverview,
+  SecretRevealLog,
   SendMessageResponse,
   Story,
   SummarizeResponse,
@@ -40,6 +51,7 @@ import type {
   WorldDetailResponse,
   WorldEvent,
   WorldListResponse,
+  WorldRelationsResponse,
 } from '@ai-roleplay/shared';
 
 const API_BASE = '/api';
@@ -158,6 +170,57 @@ export const api = {
       body: JSON.stringify({ hours }),
     }),
   ackEvent: (id: string) => request<WorldEvent>(`/events/${encodeURIComponent(id)}/ack`, { method: 'POST' }),
+  simulateOffline: (idOrSlug: string, hours: number) =>
+    request<AutonomousSimulateResponse>(`/worlds/${encodeURIComponent(idOrSlug)}/offline/simulate`, {
+      method: 'POST',
+      body: JSON.stringify({ hours }),
+    }),
+
+  /* 7단계: 관계 그래프 · 직접 편집 · 비밀 게이트 */
+  worldRelations: (idOrSlug: string) =>
+    request<WorldRelationsResponse>(`/worlds/${encodeURIComponent(idOrSlug)}/relations`),
+  worldSecretGate: (idOrSlug: string) =>
+    request<SecretGateOverview>(`/worlds/${encodeURIComponent(idOrSlug)}/secret-gate`),
+  patchRelation: (id: string, body: RelationPatchRequest) =>
+    request<RelationPatchResponse>(`/relations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  resetRelation: (id: string) =>
+    request<RelationPatchResponse>(`/relations/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
+  characterSecrets: (characterId: string, viewerCharacterId?: string) =>
+    request<CharacterSecretsResponse>(
+      `/characters/${encodeURIComponent(characterId)}/secrets${qs({ viewerCharacterId })}`,
+    ),
+  secretReveals: (params: { worldId?: string; world?: string; characterId?: string } = {}) =>
+    request<{ reveals: SecretRevealLog[] }>(`/secret-reveals${qs(params)}`),
+  shareMemory: (memoryId: string, characterIds: string[]) =>
+    request<Memory>(`/memories/${encodeURIComponent(memoryId)}/share`, {
+      method: 'POST',
+      body: JSON.stringify({ characterIds }),
+    }),
+
+  /* 8단계: 미접속 자율 사건 요약 */
+  offlineSummary: () => request<OfflineSummaryResponse>('/offline-summary'),
+  ackAllOffline: () => request<OfflineSummaryResponse>('/offline-summary/ack', { method: 'POST' }),
+
+  /* 8단계: 단체 대화 */
+  groups: () => request<{ groups: GroupConversation[] }>('/groups'),
+  createGroup: (body: GroupCreateRequest) =>
+    request<GroupConversation>('/groups', { method: 'POST', body: JSON.stringify(body) }),
+  groupDetail: (id: string) => request<GroupDetailResponse>(`/groups/${encodeURIComponent(id)}`),
+  updateGroup: (id: string, body: { title?: string }) =>
+    request<GroupConversation>(`/groups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteGroup: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  sendGroupMessage: (id: string, body: { content: string; actionText?: string }) =>
+    request<GroupSendResponse>(`/groups/${encodeURIComponent(id)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   /* characters */
   characters: (
@@ -244,6 +307,7 @@ export const api = {
       pinned?: boolean;
       locked?: boolean;
       accessScope?: string;
+      sharedWith?: string[];
     },
   ) =>
     request<Memory>(`/characters/${encodeURIComponent(characterId)}/memories`, {

@@ -492,9 +492,10 @@ export class LocalMemoryEngineProvider implements LLMProvider {
     const shouldWeave =
       !!top &&
       (intent === 'recall' ||
-        ((top.score ?? 0) >= 0.4 &&
+        ((top.score ?? 0) >= (ctx.group ? 0.22 : 0.4) &&
           (intent === 'affection' || intent === 'sad' || intent === 'default' || intent === 'question' || intent === 'greeting') &&
-          (isNewTop || (topKeyword > 0.05 && !recentlyUsed))));
+          (isNewTop || (topKeyword > 0.05 && !recentlyUsed))) ||
+        (!!ctx.group && (top.scoreBreakdown?.keyword ?? 0) > 0 && (isNewTop || !recentlyUsed)));
     let memorySentence = '';
     if (shouldWeave && top) {
       const memText = personalizeMemory(truncate(top.content, 64), formality, character.name);
@@ -530,7 +531,29 @@ export class LocalMemoryEngineProvider implements LLMProvider {
 
     /* 5단계: 대화 모드 · 응답 길이 · 말투를 응답에 반영 */
     let contentParts = [main, memorySentence && intent !== 'recall' ? memorySentence : ''];
-    if (replyLength === 'short' && intent !== 'recall') {
+    /* 7단계: 비밀 공개 조건을 충족한 경우 비밀을 실제 응답에 드러낸다 */
+    if (ctx.revealedSecret) {
+      const secretLine = pickDeterministic(
+        [
+          tri(formality, ['…사실은 말야, {s}', '…사실은 말씀드리면, {s}', '…사실은 이러하오. {s}']),
+          tri(formality, ['…아무한테도 말하지 마. {s}', '…아무에게도 말하지 마세요. {s}', '…누구에게도 말하지 말게. {s}']),
+        ],
+        `${seed}:reveal`,
+      ).replace('{s}', ctx.revealedSecret.content);
+      contentParts.push(secretLine);
+    }
+    /* 8단계: 단체 대화에서는 다른 멤버와의 관계(배지·수치)를 참조해 반응 */
+    if (ctx.group && ctx.group.relationHints.length > 0 && seed % 4 !== 0) {
+      const hint = ctx.group.relationHints[seed % ctx.group.relationHints.length];
+      contentParts.push(
+        tri(formality, [
+          `…${hint.otherName}와는 ${hint.badgeLabel} 같은 사이라고 알고 있어.`,
+          `…${hint.otherName}와는 ${hint.badgeLabel} 같은 사이라고 알고 있어요.`,
+          `…${hint.otherName}와는 ${hint.badgeLabel} 같은 사이라고 알고 있소.`,
+        ]),
+      );
+    }
+    if (replyLength === 'short' && intent !== 'recall' && !ctx.revealedSecret) {
       /* 첫 문장만 남겨 간결하게 */
       const firstSentence = main.split(/(?<=[.!?…~])\s+/)[0] || main;
       contentParts = [firstSentence];
@@ -572,6 +595,9 @@ export class LocalMemoryEngineProvider implements LLMProvider {
     }));
 
     /* 6. 음성 메타 */
+    if (ctx.revealedSecret?.memoryId && !usedMemoryIds.includes(ctx.revealedSecret.memoryId)) {
+      usedMemoryIds.push(ctx.revealedSecret.memoryId);
+    }
     const dom = dominantEmotion(ctx.emotions);
     const voiceMeta = voiceFromCharacter(character, dom.key, content);
 

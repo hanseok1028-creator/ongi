@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Conversation, ConversationListResponse } from '@ai-roleplay/shared';
+import type { Character, Conversation, ConversationListResponse, GroupConversation, World } from '@ai-roleplay/shared';
 import { CHAT_MODE_META } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { Avatar } from '../components/Avatar';
+import { OfflineBanner } from '../components/OfflineBanner';
 import { IconChat, IconCheck, IconChevron, IconClose, IconEdit, IconLock, IconMask, IconPin, IconTrash } from '../components/icons';
 import { cx, relativeTime, truncate } from '../utils';
 
 interface Props {
   onOpenChat: (conversationId: string) => void;
   onGoExplore: () => void;
+  worlds?: World[];
+  onOpenGroup?: (groupId: string) => void;
 }
 
 type ConvTab = 'all' | 'pinned' | 'archived';
 
-export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
+export function ConversationsView({ onOpenChat, onGoExplore, worlds = [], onOpenGroup }: Props) {
   const [data, setData] = useState<ConversationListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +26,15 @@ export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  /* 8단계: 단체 대화 목록 + 만들기 모달 */
+  const [groups, setGroups] = useState<GroupConversation[]>([]);
+  const [groupModal, setGroupModal] = useState(false);
+  const [groupWorld, setGroupWorld] = useState('academy');
+  const [worldChars, setWorldChars] = useState<Character[]>([]);
+  const [groupCharsLoading, setGroupCharsLoading] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -33,7 +45,9 @@ export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      setData(await api.conversations());
+      const [convRes, groupRes] = await Promise.all([api.conversations(), api.groups().catch(() => ({ groups: [] }))]);
+      setData(convRes);
+      setGroups(groupRes.groups);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -44,6 +58,64 @@ export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  /* 단체 대화 모달: 선택한 세계관의 캐릭터 목록 로드 */
+  useEffect(() => {
+    if (!groupModal) return;
+    let cancelled = false;
+    setGroupCharsLoading(true);
+    api
+      .characters({ world: groupWorld })
+      .then((res) => {
+        if (!cancelled) setWorldChars(res.characters);
+      })
+      .catch(() => {
+        if (!cancelled) setWorldChars([]);
+      })
+      .finally(() => {
+        if (!cancelled) setGroupCharsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [groupModal, groupWorld]);
+
+  const openGroupModal = () => {
+    setPicked([]);
+    setGroupTitle('');
+    setGroupWorld(worlds.find((w) => w.slug === 'academy')?.slug ?? worlds[0]?.slug ?? 'academy');
+    setGroupModal(true);
+  };
+
+  const togglePick = (id: string) => {
+    setPicked((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 3) {
+        flash('단체 대화는 최대 3명까지 선택할 수 있어요.');
+        return prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const createGroupRoom = async () => {
+    if (picked.length < 2) {
+      flash('같은 세계관의 캐릭터를 2~3명 선택해 주세요.');
+      return;
+    }
+    setGroupBusy(true);
+    try {
+      const group = await api.createGroup({ characterIds: picked, title: groupTitle.trim() || undefined });
+      setGroupModal(false);
+      await load(true);
+      flash(`👥 ${group.title} 단체방을 만들었어요`);
+      onOpenGroup?.(group.id);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setGroupBusy(false);
+    }
+  };;
 
   const conversations = data?.conversations ?? [];
   const unreadTotal = data?.unreadTotal ?? 0;
@@ -141,6 +213,65 @@ export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
           <IconChat size={19} />
         </button>
       </header>
+
+      <OfflineBanner />
+
+      <div className="conv-top-actions">
+        <button className="btn btn-secondary btn-sm" onClick={openGroupModal} data-testid="open-group-create">
+          👥 같은 세계관 단체 대화 만들기
+        </button>
+      </div>
+
+      {groups.length > 0 && (
+        <div className="group-room-list" data-testid="group-room-list">
+          <div className="section-head" style={{ margin: '10px 0 8px' }}>
+            <h2 className="section-title" style={{ fontSize: 14 }}>
+              👥 단체 대화 <span className="count">{groups.length}</span>
+            </h2>
+            <span className="section-link">멤버별 독립 기억 · 비밀 차단</span>
+          </div>
+          {groups.map((g) => (
+            <button
+              key={g.id}
+              className="conv-card group-card"
+              onClick={() => onOpenGroup?.(g.id)}
+              data-testid={`group-card-${g.id}`}
+            >
+              <div className="group-card-avatars">
+                {g.members.slice(0, 3).map((m) => (
+                  <Avatar key={m.characterId} name={m.name} imageUrl={m.imageUrl} color={m.color} size={34} />
+                ))}
+              </div>
+              <div className="conv-body">
+                <div className="conv-top">
+                  <span className="conv-name">
+                    {g.title} <span className="badge badge-accent">👥 {g.members.length}명</span>
+                  </span>
+                  {g.world && (
+                    <span className="conv-world">
+                      {g.world.emoji} {g.world.name}
+                    </span>
+                  )}
+                  <span className="conv-time">{relativeTime(g.lastMessageAt)}</span>
+                </div>
+                <div className="conv-preview">
+                  {g.lastSpeakerName ? `${g.lastSpeakerName}: ` : ''}
+                  {truncate(g.lastMessagePreview ?? '', 52)}
+                </div>
+                <div className="conv-badges">
+                  {g.members.map((m) => (
+                    <span className="badge badge-soft" key={m.characterId}>
+                      {m.name}
+                    </span>
+                  ))}
+                  {typeof g.messageCount === 'number' && <span className="badge badge-soft">메시지 {g.messageCount}</span>}
+                </div>
+              </div>
+              <IconChevron size={16} style={{ color: 'var(--faint)', flexShrink: 0 }} />
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="mem-tabs no-scrollbar" data-testid="conv-tabs">
         <button
@@ -351,6 +482,95 @@ export function ConversationsView({ onOpenChat, onGoExplore }: Props) {
           </div>
         </div>
       </div>
+
+      {groupModal && (
+        <div className="sheet-backdrop" onClick={() => setGroupModal(false)} data-testid="group-create-modal">
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <div className="sheet-head">
+              <div>
+                <div className="sheet-title">👥 같은 세계관 단체 대화 만들기</div>
+                <p className="sheet-sub">
+                  같은 세계관의 캐릭터 2~3명을 고르세요. 각자 자신의 기억·감정·다른 멤버와의 관계만 참조하고, 비밀은 서로 새지 않습니다.
+                </p>
+              </div>
+              <button className="btn-icon" onClick={() => setGroupModal(false)} aria-label="닫기" data-testid="group-create-close">
+                <IconClose size={17} />
+              </button>
+            </div>
+            <div className="group-create-form">
+              <label className="rel-edit-field">
+                <span>세계관</span>
+                <select
+                  className="input"
+                  value={groupWorld}
+                  onChange={(e) => {
+                    setGroupWorld(e.target.value);
+                    setPicked([]);
+                  }}
+                  data-testid="group-world-select"
+                >
+                  {worlds.map((w) => (
+                    <option key={w.slug} value={w.slug}>
+                      {w.emoji} {w.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {groupCharsLoading ? (
+                <div className="field-hint">캐릭터 불러오는 중…</div>
+              ) : worldChars.length < 2 ? (
+                <div className="empty-inline" data-testid="group-not-enough">
+                  이 세계관에는 캐릭터가 {worldChars.length}명뿐이에요. 단체 대화는 같은 세계관 캐릭터가 2명 이상 필요합니다.
+                </div>
+              ) : (
+                <div className="group-pick-grid" data-testid="group-pick-grid">
+                  {worldChars.map((c) => {
+                    const on = picked.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        className={cx('group-pick-card', on && 'active')}
+                        onClick={() => togglePick(c.id)}
+                        data-testid={`group-pick-${c.id}`}
+                      >
+                        <Avatar name={c.name} imageUrl={c.imageUrl} color={c.color} size={38} />
+                        <span className="gp-name">{c.name}</span>
+                        <span className="gp-tag">{truncate(c.tagline, 26)}</span>
+                        <span className="gp-check">{on ? '✓ 선택됨' : '선택'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <label className="rel-edit-field">
+                <span>방 제목 (비워두면 자동 생성)</span>
+                <input
+                  className="input"
+                  value={groupTitle}
+                  maxLength={80}
+                  placeholder="예: 방과 후 옥상 모임"
+                  onChange={(e) => setGroupTitle(e.target.value)}
+                  data-testid="group-title-input"
+                />
+              </label>
+              <div className="group-pick-count" data-testid="group-pick-count">
+                선택된 멤버 {picked.length}/3
+              </div>
+              <div className="modal-actions">
+                <button
+                  className="btn btn-primary"
+                  onClick={() => void createGroupRoom()}
+                  disabled={groupBusy || picked.length < 2 || picked.length > 3}
+                  data-testid="group-create-submit"
+                >
+                  {groupBusy ? '만드는 중…' : '단체 대화 시작'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

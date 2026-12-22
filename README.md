@@ -1,6 +1,6 @@
 # ZETA — AI 캐릭터 대화 · 자유 역할극 플랫폼
 
-> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)**
+> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)**
 > 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite)
 
 ![홈 다크모드](screenshots/01-home-dark.png)
@@ -23,16 +23,23 @@ npm run db:reset       # SQLite 삭제 → 다음 시작 시 시드 재생성
 python3 scripts/verify.py            # 1~2단계 회귀 브라우저 검증 + 스크린샷
 python3 scripts/verify_stage34.py    # 3~4단계 브라우저 검증 (인증·스튜디오·공유·로그아웃/재로그인)
 python3 scripts/verify_stage56.py    # 5~6단계 브라우저 검증 (모드·감정 뱃지·재응답·요약·타임라인·충돌 해결)
+python3 scripts/verify_stage78.py    # 7~8단계 브라우저 검증 (관계 그래프·비밀 게이트·자율 사건 배너·단체 대화)
 # 백엔드 API 격리 테스트 (테스트용 서버를 따로 띄워 실행)
 #   PORT=8791 DB_PATH=/tmp/zeta.db node --experimental-sqlite server/dist/index.js &
 #   node --experimental-sqlite scripts/test_stage34.mjs http://127.0.0.1:8791 /tmp/zeta.db
 #   node --experimental-sqlite scripts/test_stage56.mjs http://127.0.0.1:8791 /tmp/zeta.db
+#   node --experimental-sqlite scripts/test_stage78.mjs http://127.0.0.1:8791 /tmp/zeta.db
 ```
 
 첫 실행 시 SQLite(`server/data/roleplay.db`)에 자동 시드된다: 세계관 10종, 샘플 캐릭터 6명(학원물 2 · 판타지 2 · 로맨스 1 · SF 1), 7종 기억 42개, 18종 감정, 캐릭터 간 관계, 일정, 스토리 아크, 대화 2개(미접속 선제 연락 배지 포함).
 
 ## 이번 범위에서 실제로 되는 것
 
+- **7단계 · 독립 캐릭터 관계 심화**: 대화 속 다른 캐릭터 칭찬·험담·갈등·약속 언급과 공동 사건에 따라 `character_relations`의 친밀도·신뢰·갈등이 동적으로 갱신되고, 시드 기본 행(`user_id NULL`)은 보호한 채 **사용자별 오버라이드 행**으로 분리 저장됩니다(`relation_events` 로그 포함). `더보기`의 **관계 그래프 & 비밀 금고**에서 같은 세계관 캐릭터 간 관계선·수치·배지(절친/라이벌/어색/연인 후보/신뢰하는 동료/긴장/지인)·최근 공동 사건 로그·관계 직접 편집/시드 복원을 제공합니다.
+- **7단계 · 비밀 접근 제어(Secret Gate) 심화**: `memories.shared_with` 허용 목록과 `secret_reveals` 공개 로그를 도입했습니다. 다른 캐릭터 시점의 API 응답(`/characters/:id/secrets?viewerCharacterId=`)과 단체 대화 프롬프트·응답 양쪽에서 비밀 원문을 엄격 차단(마스킹)하며, 1:1 대화에서 **직접 질문 + 신뢰도 45 이상** 또는 **키워드 일치 + 신뢰도 50 이상** 조건을 충족하면 `"비밀이 드러났어요!"` 알림 칩과 공개 로그를 남깁니다.
+- **8단계 · 혼합형 시간 시스템 강화**: 세계 시계(`realtime`/`fast`/`paused`/`+시간`)가 **`(user_id, world_id)` 사용자별로 격리**되어 동작합니다(기존 DB는 비파괴 이관). 시간이 흐르면 현재 시간대 일정·장소·시간대 기분(`stage`)이 자동으로 바뀌고 선제 연락이 생성됩니다.
+- **8단계 · 미접속 자율 사건 엔진**: 마지막 접속 후 세계 시간 12시간 이상 경과하거나 `+1시간/+6시간/+하루 시뮬레이션` 버튼을 누르면 같은 세계관 캐릭터들의 일상 사건(우연한 만남·다툼·약속·고민·소문)을 생성해 `world_events(autonomous_event)` + `memories(사건 기억)` + 관계 변화(`relation_events`) + 선제 연락 메시지로 남깁니다. 홈/대화 목록에 **"부재 중 일어난 일 N건"** 요약 배너가 표시됩니다.
+- **8단계 · 단체 대화(Group Chat)**: 같은 세계관 2~3명 캐릭터를 골라 한 방에서 대화합니다. 각 캐릭터는 **자신의 기억·감정·다른 멤버와의 관계만** 참조해 순서대로 반응하며, 비밀은 `shared_with` 허용 전까지 타 멤버에게 전혀 새지 않습니다(API 안전망 포함).
 - **5단계 · AI 대화 시스템 고도화**: 대화 모드 전환(`자유 대화 / 스토리 모드 / 자유 역할극` — 모드별 시스템 프롬프트·로컬 응답 풀·모드별 선택지·외부 LLM 지시문), 리치 렌더링(`*행동 묘사*` · `"대사"` · `(속마음)`)과 입력 칩 버튼, 응답 다시 생성(재응답) · 이전 턴 되돌리기 · 사용자 메시지 편집 후 재전송 · 새 세션 분기, 대화 새 세션 시작/제목 변경/삭제/고정/보관함, 응답 길이(짧게·보통·길게)와 말투 유지(캐릭터에 맞춤·존댓말·반말) 토글, 턴마다 실제 감정 변화 뱃지(`호감 +15 · 기쁨 +11 · 설렘 +8`)와 현재 표정·장소·기분 슬롯, SSE 청크 스트리밍 엔드포인트(`POST /api/conversations/:id/messages/stream`) + 타이핑 효과 토글.
 - **6단계 · 장기 기억 시스템 고도화**: 12메시지마다 자동 또는 `지금 요약하기` 버튼으로 핵심 사건·약속·관계 변화·핵심 사실을 압축해 장기/사건/관계/인물 기억으로 저장(로컬 규칙 요약기 + 외부 LLM 요약 확장 지점), 하이브리드 기억 검색(기존 키워드 + BM25 + 로컬 해시/n-gram 임베딩 코사인 유사도, `retrieval_mode`·`score_breakdown` 반환·모드 전환 UI), 기억 충돌 검토 탭(기존 유지 / 새 기억으로 교체 / 둘 다 유지·병합 실제 DB 처리), 날짜별 기억 타임라인 탭(단기·장기·인물·사건·관계·세계관·비밀 + 대화 요약, 원본 대화 메시지로 점프), 단기→장기 자동 승격 규칙 개선(중요도·접근 횟수·잠금 보호), 내 기억만 JSON 내보내기.
 - **3단계 · 회원가입/로그인 + 사용자별 데이터 격리**: 헤더 계정 버튼 · 로그인/회원가입 모달(게스트로 바로 시작 유지) · `더보기` 내 계정 카드(닉네임/비밀번호 변경, 로그아웃, 계정 전환) · localStorage 토큰 자동 유지 및 새로고침 세션 복원 · 만료/무효 토큰 401 `SESSION_EXPIRED` 처리. 대화·메시지·기억·18종 감정·즐겨찾기(`favorites` 테이블)·비공개 캐릭터·커스텀 세계관·이벤트·백업/복원이 모두 `user_id`/`owner_id` 로 격리되며, 공용 시드 캐릭터·기본 세계관은 모든 사용자가 탐색·대화할 수 있습니다. 게스트의 공개 캐릭터 등록/백업 복원은 로그인 모달로 안내합니다.
@@ -77,10 +84,12 @@ AI_MODEL=gpt-4.1-mini
 | ![인증](screenshots/06-auth-modal.png) 로그인/회원가입 모달 (3단계) | ![스튜디오](screenshots/07-character-studio.png) 캐릭터 스튜디오 (4단계) |
 | ![계정](screenshots/08-account-profile.png) 로그인된 내 계정 · 데이터 분리 상태 | ![모드·감정](screenshots/09-chat-modes-emotion.png) 대화 모드 · 감정 델타 뱃지 · 역할극 리치 버블 (5단계) |
 | ![타임라인](screenshots/10-memory-timeline.png) 기억 타임라인 뷰 (6단계) | ![충돌](screenshots/11-memory-conflicts.png) 기억 충돌 검토·해결 (6단계) |
+| ![관계·비밀](screenshots/12-relations-secrets.png) 관계 그래프·비밀 접근 제어 (7단계) | ![자율 사건](screenshots/13-offline-events.png) 부재 중 일어난 일 배너 (8단계) |
+| ![단체 대화](screenshots/14-group-chat.png) 같은 세계관 단체 대화 (8단계) | |
 
 추가: `03b-memory-extracted-drawer.png`, `03c-memory-used-drawer.png`, `02b-character-emotions.png`.
 
-검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0.
+검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계 + **7~8단계**) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목** + **7~8단계 API 테스트 68개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0 · 기존 v3 DB→v4 비파괴 마이그레이션 확인.
 
 ## 디렉터리
 
@@ -89,7 +98,7 @@ shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · �
 server/   Express 5 + TypeScript + node:sqlite (routes · services · ai · seed · db · uploads/)
 web/      React 19 + TypeScript + Vite (views · components/AuthModal · auth.tsx · styles.css · public/characters)
 docs/     ARCHITECTURE.md
-scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · test_stage34.mjs · test_stage56.mjs
+scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs
 screenshots/
 ```
 

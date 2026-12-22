@@ -11,7 +11,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS memories (
   pinned INTEGER NOT NULL DEFAULT 0,
   locked INTEGER NOT NULL DEFAULT 0,
   access_scope TEXT NOT NULL DEFAULT 'character' CHECK (access_scope IN ('character','shared','secret')),
+  shared_with TEXT NOT NULL DEFAULT '[]',
   conflict_flag INTEGER NOT NULL DEFAULT 0,
   source_message_id TEXT,
   created_at TEXT NOT NULL,
@@ -147,6 +148,7 @@ CREATE TABLE IF NOT EXISTS emotion_states (
 
 CREATE TABLE IF NOT EXISTS character_relations (
   id TEXT PRIMARY KEY,
+  user_id TEXT,
   world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
   from_character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   to_character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
@@ -156,6 +158,8 @@ CREATE TABLE IF NOT EXISTS character_relations (
   trust INTEGER NOT NULL DEFAULT 50,
   conflict INTEGER NOT NULL DEFAULT 0,
   recent_event TEXT,
+  base_relation_id TEXT,
+  is_override INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 
@@ -245,12 +249,108 @@ CREATE TABLE IF NOT EXISTS world_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_world ON world_events(world_id, occurred_at);
 
+/* 8단계: 세계 시계는 사용자별(user_id, world_id)로 격리된다 (기존 DB는 migrate 에서 비파괴 이관) */
 CREATE TABLE IF NOT EXISTS world_clock (
-  world_id TEXT PRIMARY KEY REFERENCES worlds(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL DEFAULT 'local-user',
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
   mode TEXT NOT NULL DEFAULT 'realtime',
   time_scale REAL NOT NULL DEFAULT 1,
   current_time TEXT NOT NULL,
-  last_tick_at TEXT NOT NULL
+  last_tick_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, world_id)
+);
+
+/* 7단계: 관계 변화·공동 사건 로그 (사용자별) */
+CREATE TABLE IF NOT EXISTS relation_events (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  relation_id TEXT,
+  from_character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  to_character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'mention',
+  summary TEXT NOT NULL DEFAULT '',
+  delta_intimacy INTEGER NOT NULL DEFAULT 0,
+  delta_trust INTEGER NOT NULL DEFAULT 0,
+  delta_conflict INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'conversation',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_relation_events_user_world ON relation_events(user_id, world_id, created_at);
+
+/* 7단계: 비밀 공개 로그 (조건 충족 시 기록) */
+CREATE TABLE IF NOT EXISTS secret_reveals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  owner_character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  revealed_to_character_id TEXT,
+  conversation_id TEXT,
+  condition_type TEXT NOT NULL DEFAULT 'direct_question',
+  condition_detail TEXT NOT NULL DEFAULT '',
+  message_excerpt TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_secret_reveals_user_world ON secret_reveals(user_id, world_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_secret_reveals_memory ON secret_reveals(memory_id);
+
+/* 8단계: 단체 대화(Group Chat) */
+CREATE TABLE IF NOT EXISTS group_conversations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'free',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_message_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_conversations_user ON group_conversations(user_id, last_message_at);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id TEXT NOT NULL REFERENCES group_conversations(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (group_id, character_id)
+);
+
+CREATE TABLE IF NOT EXISTS group_messages (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES group_conversations(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('user','character','system')),
+  character_id TEXT,
+  character_name TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  action_text TEXT NOT NULL DEFAULT '',
+  thought_text TEXT NOT NULL DEFAULT '',
+  emotion_delta TEXT NOT NULL DEFAULT '{}',
+  memories_used TEXT NOT NULL DEFAULT '[]',
+  secret_reveal INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_messages_group ON group_messages(group_id, created_at);
+
+/* 8단계: 마지막 접속 시각 · 미접속 자율 사건 상태 (사용자별) */
+CREATE TABLE IF NOT EXISTS user_presence (
+  user_id TEXT PRIMARY KEY,
+  last_seen_at TEXT NOT NULL,
+  last_offline_check_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS offline_state (
+  user_id TEXT NOT NULL,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  last_seen_world_time TEXT,
+  last_generated_world_time TEXT,
+  last_generated_at TEXT,
+  PRIMARY KEY (user_id, world_id)
 );
 
 CREATE TABLE IF NOT EXISTS character_schedules (
@@ -300,12 +400,23 @@ export function migrate(): void {
   addColumnIfMissing('conversations', 'last_summary_at', 'TEXT');
   addColumnIfMissing('messages', 'thought_text', "TEXT NOT NULL DEFAULT ''");
 
+  /* ── 7~8단계 스키마 마이그레이션 (비파괴 · v4) ── */
+  addColumnIfMissing('memories', 'shared_with', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing('character_relations', 'user_id', 'TEXT');
+  addColumnIfMissing('character_relations', 'base_relation_id', 'TEXT');
+  addColumnIfMissing('character_relations', 'is_override', 'INTEGER NOT NULL DEFAULT 0');
+  rebuildWorldClockIfNeeded();
+
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, character_id);
     CREATE INDEX IF NOT EXISTS idx_emotions_user ON emotion_states(user_id, character_id);
     CREATE INDEX IF NOT EXISTS idx_events_user ON world_events(user_id, world_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_characters_share ON characters(share_code);
     CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, pinned, last_message_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_user_pair ON character_relations(user_id, world_id, from_character_id, to_character_id);
+    CREATE INDEX IF NOT EXISTS idx_relations_world ON character_relations(world_id, from_character_id, to_character_id);
+    CREATE INDEX IF NOT EXISTS idx_group_members_char ON group_members(character_id);
+    CREATE INDEX IF NOT EXISTS idx_secret_reveals_owner ON secret_reveals(user_id, owner_character_id);
   `);
 
   /* 공유 코드가 없는 캐릭터에 8자 코드 발급 */
@@ -334,6 +445,39 @@ export function migrate(): void {
 function columnNames(table: string): Set<string> {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   return new Set(rows.map((r) => r.name));
+}
+
+/** 기존 전역 world_clock(world_id PK) → 사용자별 (user_id, world_id) 복합키 테이블로 비파괴 이관 */
+function rebuildWorldClockIfNeeded(): void {
+  if (columnNames('world_clock').has('user_id')) return;
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec('BEGIN');
+    db.exec('ALTER TABLE world_clock RENAME TO world_clock_legacy;');
+    db.exec(`
+      CREATE TABLE world_clock (
+        user_id TEXT NOT NULL DEFAULT 'local-user',
+        world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL DEFAULT 'realtime',
+        time_scale REAL NOT NULL DEFAULT 1,
+        current_time TEXT NOT NULL,
+        last_tick_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, world_id)
+      );
+    `);
+    db.exec(`
+      INSERT INTO world_clock(user_id, world_id, mode, time_scale, current_time, last_tick_at)
+      SELECT 'local-user', world_id, mode, time_scale, current_time, last_tick_at
+      FROM world_clock_legacy;
+    `);
+    db.exec('DROP TABLE world_clock_legacy;');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 function addColumnIfMissing(table: string, column: string, ddl: string): void {

@@ -386,10 +386,10 @@ python3 scripts/verify.py      # LD_LIBRARY_PATH 필요 시 환경에 맞게 지
 |---|---|---|
 | 3 | 회원가입/로그인 UI · 내 계정 | ✅ 구현: `/auth/register·login·me·logout·password`, 로그인/회원가입 모달, localStorage 토큰·만료 처리, 전 데이터 `user_id`/`owner_id` 격리 |
 | 4 | 캐릭터 제작 고도화 | ✅ 구현: 이미지 업로드(`uploads/` 검증 저장), 표정·복장·헤어·배경·자세·계절 의상 슬롯, 음성 프리셋·속도·감정 변화·미리듣기, 공개/비공개·공유 코드, 복제. 외부 이미지 생성 API(`ImageProvider`)는 미연결(프롬프트·슬롯 메타까지) |
-| 5 | 기억 시스템 고도화 | 임베딩 하이브리드 검색, 자동 요약(대화 N턴 → long_term), 기억 시각화 타임라인, 중요도 자동 감쇠 |
-| 6 | 감정·관계 심화 | 캐릭터↔캐릭터 관계를 대화로 갱신, 질투/갈등 이벤트, 감정별 표정 매핑 |
-| 7 | 스토리 아크·분기·결말 | 선택지를 스토리 분기에 연결, 챕터 진행 조건, 엔딩 수집 |
-| 8 | 세계관 확장·오프라인 사건 | 일정 기반 자동 사건 생성, 세계관 내 다캐릭터 합방/그룹 대화 |
+| 5 | 기억 시스템 고도화 | ✅ 구현: 하이브리드 검색(키워드+BM25+로컬 임베딩), 자동 요약, 타임라인, 충돌 해결 |
+| 6 | 감정·관계 심화 | ✅ 구현: 18종 감정 누적·표정 매핑, 요약·기억 인출 고도화 |
+| 7 | 독립 캐릭터 관계 · 비밀 보호 심화 | ✅ 구현: 관계 동적 갱신(사용자별 오버라이드·relation_events), 관계 그래프/카드/직접 편집/배지, Secret Gate(shared_with·API/프롬프트 차단·공개 조건·공개 로그) |
+| 8 | 혼합형 시간 · 미접속 자율 사건 · 단체 대화 | ✅ 구현: 사용자별 격리 시계·시간대 일정/장소/기분, 자율 사건 엔진(world_events+memories+관계+선제연락), 부재 중 요약 배너, 같은 세계관 2~3명 단체 대화 |
 | 9 | 음성 TTS 고품질화 | `VoiceProvider`(ElevenLabs/OpenAI TTS), 음성 메시지 재생·다운로드, 대사별 감정 톤 |
 | 10 | 외부 LLM 실연결·검증 | `.env` 키로 OpenAI/Anthropic/Gemini 스트리밍 응답, 토큰 사용량 대시보드, 모더레이션 |
 | 11 | 소셜·공유·수익화 | 캐릭터 공유 링크, 사용자 제작 마켓, 크레딧 과금 |
@@ -453,3 +453,38 @@ ai-roleplay/
 - 타임라인: `GET /api/memories/timeline?characterId=` — KST 날짜 그룹, 기억 + 대화 요약 항목, `sourceMessageId`·`conversationId` 로 원본 대화 점프.
 - 내보내기: `GET /api/memories/export` — 현재 사용자 소유 기억만 `zeta-memory-export` JSON 으로 반환.
 - 단기→장기 승격: `shouldPromoteShortTerm` — 잠금 기억 제외, 1일 이상 + (중요도 45 이상 OR 접근 2회 이상 OR 2일 이상+중요도 35 이상+접근 1회), 승격 시 중요도 +5.
+
+---
+
+## 13. 7~8단계 구현 메모 (2026-12-22 · 스키마 v4)
+
+### 13.1 스키마 v4 추가분 (기존 DB 비파괴 자동 마이그레이션)
+- `memories.shared_with TEXT DEFAULT '[]'` — 비밀을 알려도 되는 다른 캐릭터 id 허용 목록.
+- `character_relations`: `user_id NULL(시드 기본) | 사용자 id(오버라이드)`, `base_relation_id`, `is_override` + 유니크 인덱스 `(user_id, world_id, from_character_id, to_character_id)`. 시드 기본 행은 절대 UPDATE 하지 않는다.
+- `relation_events`: 관계 변화·공동 사건 로그(`kind, summary, delta_intimacy, delta_trust, delta_conflict, source(conversation|autonomous|manual|system)`).
+- `secret_reveals`: 비밀 공개 로그(`memory_id, owner_character_id, revealed_to_character_id NULL=플레이어, condition_type, condition_detail, message_excerpt`).
+- `group_conversations` · `group_members` · `group_messages` — 단체 대화(방·멤버·메시지, 모두 `user_id`/`world_id` 격리).
+- `user_presence` · `offline_state` — 마지막 접속 시각·세계별 자율 사건 생성 상태.
+- `world_clock` 을 `(user_id, world_id)` 복합 PK 로 비파괴 재구축(기존 전역 행은 `local-user` 로 이관, 사용자별 시계는 첫 접근 시 지연 생성).
+
+### 13.2 7단계 — 관계 심화 · Secret Gate
+- `services/relations.ts`: `listEffectiveRelations` 가 시드 기본(user_id NULL)과 사용자 오버라이드(user_id=me)를 방향쌍 기준으로 병합하고 배지(`RELATION_BADGE_META`: 절친·연인 후보·라이벌·어색·신뢰하는 동료·긴장 관계·지인)·최근 사건 로그를 붙인다.
+- 대화 동적 갱신: `applyConversationRelationUpdates` 가 같은 세계관 다른 캐릭터 이름(별칭 포함) 언급 + 칭찬/험담·갈등/약속/중립 신호를 감지해 `character_relations` 오버라이드 수치와 `relation_events` 를 갱신하고, 응답 `relationUpdates` 로 UI 칩에 표시한다.
+- 직접 편집/복원: `PATCH /api/relations/:id`(오버라이드 upsert, 시드 보호), `POST /api/relations/:id/reset`(오버라이드 삭제 → 시드 복원). 다른 사용자의 오버라이드 id 는 404.
+- Secret Gate: `services/secrets.ts` — 다른 캐릭터 시점 `GET /api/characters/:id/secrets?viewerCharacterId=` 는 허용되지 않은 비밀의 `content` 를 `null` 로 마스킹(원문·키워드 미노출). `canCharacterKnowSecret` 은 `shared_with` 포함 또는 비-explicit 명시 공개 로그만 허용. 1:1 대화 공개 조건은 `(직접 질문 AND 신뢰도 ≥ 45)` 또는 `(키워드 일치 AND 신뢰도 ≥ 50)` 이며, 충족 시 `secret_reveals` + `world_events(secret_reveal)` 로그와 `secretReveals` 알림 칩 데이터를 반환한다. `prompt.ts` 도 `secretSection`/`groupSection` 으로 차단 개수와 허용 비밀만 명시한다.
+- UI: `web/src/components/RelationsPanel.tsx` — SVG 관계 그래프·관계 카드(수치·배지·최근 사건 로그·직접 편집/시드 복원)·Secret Gate 뷰어 전환(본인/다른 캐릭터 시점)·shared_with 토글·비밀 공개 로그. 1:1 `ChatView` 는 `비밀이 드러났어요!` / 관계 변화 칩을 표시한다.
+
+### 13.3 8단계 — 사용자별 시간 · 자율 사건 · 단체 대화
+- `services/store.ts`: 모든 시계 함수가 `userId` 를 받아 `(user_id, world_id)` 행만 갱신하며, 비정상 시각 데이터 자가 복구.
+- `services/stage.ts`: 현재 시간대 일정(자정 넘김 포함)·다음 일정·시간대 기분·활동을 `StageState` 에 반환.
+- `services/autonomous.ts`: 마지막 접속 후 세계 시간 12시간 이상 경과(`processOfflineForUser`) 또는 `POST /api/worlds/:idOrSlug/offline/simulate`(시간 시뮬레이션)·`POST /clock/advance` 시 같은 세계관 캐릭터들의 일상 사건(우연한 만남·다툼·약속·고민·소문)을 생성한다. 각 사건은 `world_events(autonomous_event, acknowledged=0)` + 참여 캐릭터별 `memories(event)` + 양방향 관계 변화(`relation_events`, source=autonomous) + 대화가 있으면 `proactive_message` 메시지/사건으로 저장된다. `GET /api/offline-summary` 는 "부재 중 일어난 일 N건" 요약·세계별 집계·이벤트 목록을 반환하고 `POST /api/offline-summary/ack` 로 모두 확인한다.
+- `services/groups.ts`: `POST /api/groups`(같은 세계관 2~3명 검증), `GET /api/groups`, `GET/PATCH/DELETE /api/groups/:id`, `POST /api/groups/:id/messages`. 응답 생성 시 멤버별로 자신의 비밀이 아닌 기억 + `shared_with`/명시 공유된 비밀만 검색 풀에 넣고, 다른 멤버의 비밀·사적 기억은 제외한다. 응답 후 금지 비밀 문자열이 섞였는지 안전망 검사까지 수행하며, `secretGate.perMember` 로 멤버별 차단·허용 개수와 참조 기억 id·관계 힌트를 반환한다. 로컬 엔진은 각 멤버의 감정 상태·관계 배지·자기 기억만 참조해 순서대로 반응하고, 외부 LLM 프롬프트에도 같은 단체 컨텍스트와 차단 지시를 넣는다.
+- UI: `OfflineBanner`(홈·대화 목록 상단 배너), `GroupChatView`(멤버 아바타·Secret Gate 칩·관계 칩·멤버별 응답), `ConversationsView` 단체방 생성 모달/목록.
+
+### 13.4 정직한 한계 (로컬 엔진 vs 외부 LLM)
+- 위 기능은 **외부 AI 키 없이 로컬 규칙 기반 엔진만으로 end-to-end 동작하며 검증되었다**. 관계 감지·관계 갱신·자율 사건 템플릿·단체 대화 반응·비밀 공개 판정은 모두 결정적 규칙/렉시콘 기반이라 미묘한 풍자·복문 관계 추론은 제한적이다.
+- 외부 LLM(`AI_API_KEY`) 연결 시에도 같은 제한·비밀 게이트가 프롬프트(`prompt.ts`)에 반영되지만, 이 환경에는 키가 없어 외부 모델의 실제 호출·품질은 검증하지 못했다(폴백 경로만 검증).
+
+### 13.5 검증 스크립트
+- `scripts/test_stage78.mjs` — 68개 API 검증 항목(관계 동적 갱신/직접 편집/시드 보호, 비밀 차단/공개 조건/shared_with/로그, 사용자별 시계/일정 변화, 자율 사건·부재 요약, 단체 대화 독립 기억 참조/비밀 미유출, A/B 격리, 백업 범위).
+- `scripts/verify_stage78.py` — Playwright 390×844 다크모드: 관계 칩·비밀 공개 칩 → 더보기 관계 그래프/직접 편집/Secret Gate → +하루 시뮬레이션/부재 배너 → 단체 대화 2턴(비밀 미유출), 콘솔·페이지 에러 0, 스크린샷 `12-relations-secrets.png` · `13-offline-events.png` · `14-group-chat.png`.

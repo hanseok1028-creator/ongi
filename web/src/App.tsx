@@ -9,6 +9,7 @@ import { HomeView } from './views/HomeView';
 import { CharacterDetailView } from './views/CharacterDetailView';
 import { ConversationsView } from './views/ConversationsView';
 import { ChatView } from './views/ChatView';
+import { GroupChatView } from './views/GroupChatView';
 import { MemoryView } from './views/MemoryView';
 import { CreateView } from './views/CreateView';
 import { MoreView } from './views/MoreView';
@@ -20,6 +21,7 @@ type Screen =
   | { kind: 'home' }
   | { kind: 'chats' }
   | { kind: 'chat'; conversationId: string; focusMessageId?: string }
+  | { kind: 'group'; groupId: string }
   | { kind: 'detail'; characterId: string }
   | { kind: 'memories'; characterId?: string }
   | { kind: 'create' }
@@ -215,6 +217,7 @@ export default function App() {
         return 'home';
       case 'chats':
       case 'chat':
+      case 'group':
         return 'chats';
       case 'memories':
         return 'memories';
@@ -225,7 +228,7 @@ export default function App() {
     }
   }, [screen]);
 
-  const hideNav = screen.kind === 'chat';
+  const hideNav = screen.kind === 'chat' || screen.kind === 'group';
 
   const openCharacter = useCallback(
     (id: string) => navigate({ kind: 'detail', characterId: id }),
@@ -242,6 +245,10 @@ export default function App() {
   );
   const openChat = useCallback(
     (conversationId: string, focusMessageId?: string) => navigate({ kind: 'chat', conversationId, focusMessageId }),
+    [navigate],
+  );
+  const openGroup = useCallback(
+    (groupId: string) => navigate({ kind: 'group', groupId }),
     [navigate],
   );
   const switchConversation = useCallback(
@@ -291,8 +298,12 @@ export default function App() {
           <ConversationsView
             onOpenChat={openChat}
             onGoExplore={() => switchTab('home')}
+            worlds={worlds}
+            onOpenGroup={openGroup}
           />
         );
+      case 'group':
+        return <GroupChatView key={screen.groupId} groupId={screen.groupId} onBack={goBack} />;
       case 'chat':
         return (
           <ChatView

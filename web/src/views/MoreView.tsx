@@ -13,6 +13,7 @@ import {
   IconUpload,
 } from '../components/icons';
 import { cx, formatDateTime, formatWorldTime, relativeTime, worldClockModeLabel } from '../utils';
+import { RelationsPanel } from '../components/RelationsPanel';
 
 interface Props {
   worlds: World[];
@@ -27,6 +28,8 @@ const EVENT_META: Record<WorldEvent['type'], { emoji: string; label: string; cls
   world_event: { emoji: '🌍', label: '세계 사건', cls: 'badge-soft' },
   schedule: { emoji: '📅', label: '일정', cls: 'badge-soft' },
   story: { emoji: '📖', label: '스토리', cls: 'badge-accent' },
+  autonomous_event: { emoji: '✨', label: '자율 사건', cls: 'badge-accent' },
+  secret_reveal: { emoji: '🔓', label: '비밀 공개', cls: 'badge-danger' },
 };
 
 export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Props) {
@@ -37,6 +40,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [clockBusy, setClockBusy] = useState(false);
+  const [relationsRefresh, setRelationsRefresh] = useState(0);
 
   const [newWorldName, setNewWorldName] = useState('');
   const [newWorldEmoji, setNewWorldEmoji] = useState('✨');
@@ -173,9 +177,14 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
     if (!detail) return;
     setClockBusy(true);
     try {
-      await api.advanceClock(slug, hours);
+      /* 8단계: 사용자별 시계 진행 + 미접속 자율 사건·관계 변화·선제 연락 생성 */
+      const res = await api.simulateOffline(slug, hours);
       await loadDetail(slug);
-      flash(`세계 시간을 ${hours > 0 ? `+${hours}` : hours}시간 진행했어요`);
+      setRelationsRefresh((n) => n + 1);
+      flash(
+        `세계 시간 +${hours}시간 · 자율 사건 ${res.generatedEvents}건 · 기억 ${res.generatedMemories}개 · 선제 연락 ${res.generatedProactive}건` +
+          (res.relationUpdates.length > 0 ? ` · 관계 변화 ${res.relationUpdates.length}건` : ''),
+      );
     } catch (e) {
       flash((e as Error).message);
     } finally {
@@ -508,16 +517,19 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
                 <button className="mem-icon-btn" onClick={() => void advance(1)} disabled={clockBusy} data-testid="advance-1h">
                   +1시간
                 </button>
-                <button className="mem-icon-btn" onClick={() => void advance(6)} disabled={clockBusy}>
+                <button className="mem-icon-btn" onClick={() => void advance(6)} disabled={clockBusy} data-testid="advance-6h">
                   +6시간
                 </button>
-                <button className="mem-icon-btn" onClick={() => void advance(24)} disabled={clockBusy}>
-                  +하루
+                <button className="mem-icon-btn" onClick={() => void advance(24)} disabled={clockBusy} data-testid="advance-24h">
+                  +하루 시뮬레이션
                 </button>
               </div>
             </div>
             <p className="field-hint" style={{ marginTop: 10 }}>
               실시간은 실제 시간과 1:1, 가속 ×60은 실제 1분이 세계 1시간으로 흐릅니다. 정지 상태에서는 선제 연락이 발생하지 않아요.
+              <b> 이 시계는 내 계정(user_id) 전용으로 격리</b>되어 다른 사용자의 시간·사건과 섞이지 않습니다. +시간 버튼을 누르면 일정·장소·기분과
+              선제 연락, 자율 사건이 함께 바뀝니다.
+              <br />
               마지막으로 확인한 시각: {formatDateTime(detail.clock.lastTickAt)}
             </p>
           </div>
@@ -567,6 +579,15 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
               </div>
             )}
           </div>
+
+          {/* 7단계: 관계 그래프 · 직접 편집(시드 보호 + 사용자 오버라이드) · 비밀 접근 제어(Secret Gate) */}
+          <RelationsPanel
+            slug={slug}
+            worldName={selectedWorld.name}
+            onToast={flash}
+            refreshKey={relationsRefresh}
+            onOpenCharacter={onOpenCharacter}
+          />
 
           {detail.schedules.length > 0 && (
             <div className="card" style={{ marginTop: 12 }}>
@@ -714,7 +735,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       </div>
 
       <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--faint)', marginTop: 22, lineHeight: 1.7 }}>
-        ZETA v0.2.0 · 3단계 회원가입/로그인(사용자별 격리) + 4단계 캐릭터 제작·관리 고도화
+        ZETA v0.3.0 · 7단계 독립 관계·비밀 게이트 + 8단계 혼합형 시간·자율 사건·단체 대화
         <br />
         아키텍처 문서: docs/ARCHITECTURE.md · 데이터: server/data/roleplay.db (SQLite)
       </div>

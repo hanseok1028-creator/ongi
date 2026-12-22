@@ -36,6 +36,26 @@ export interface ReplyContext {
   mode?: ChatMode;
   replyLength?: ReplyLength;
   formalityMode?: FormalityMode;
+  /** 7단계: 이번 턴 비밀 공개 조건을 충족해 드러난 비밀 */
+  revealedSecret?: { memoryId?: string; content: string; conditionDetail: string } | null;
+  /** 7단계: 잠겨 있는 비밀 개수 (프롬프트에서 절대 언급 금지 안내용) */
+  blockedSecretCount?: number;
+  /** 8단계: 단체 대화 컨텍스트 — 자신의 기억·감정·다른 멤버와의 관계만 참조 */
+  group?: {
+    groupId: string;
+    memberNames: string[];
+    otherMembers: string[];
+    relationHints: {
+      otherId: string;
+      otherName: string;
+      badgeLabel: string;
+      intimacy: number;
+      trust: number;
+      conflict: number;
+    }[];
+    blockedSecrets: number;
+    allowedSecretCount: number;
+  };
 }
 
 export interface ReplyResult {

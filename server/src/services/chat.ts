@@ -65,6 +65,9 @@ import {
 import type { ReplyContext } from '../ai/types.js';
 import { nowIso, timeOfDaySeoul, truncate, uid } from '../util.js';
 import { PROACTIVE_OFFLINE_EVENTS } from './offlineEvents.js';
+import { evaluateSecretReveals, isSecretMemory, secretRevealedToPlayer } from './secrets.js';
+import { applyConversationRelationUpdates } from './relations.js';
+import { processOfflineForUser } from './autonomous.js';
 
 export function characterRow(id: string): Character | null {
   const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(id);
@@ -168,7 +171,7 @@ export function createConversation(
   }
 
   const world = worldOf(character);
-  tickClock(world.id);
+  tickClock(world.id, userId);
   const id = uid('conv');
   const ts = nowIso();
   const mode: ChatMode = opts.mode && (CHAT_MODES as readonly string[]).includes(opts.mode) ? opts.mode : 'free';
@@ -183,7 +186,7 @@ export function createConversation(
   const pseudoCtx: ReplyContext = {
     character,
     world,
-    clock: getClock(world.id),
+    clock: getClock(world.id, userId),
     history: [],
     userText: '안녕',
     actionText: '',
@@ -219,6 +222,12 @@ function parseGreeting(greeting: string): { actionText: string; content: string 
 }
 
 export async function listConversations(userId: string): Promise<ConversationListResponse> {
+  /* 8단계: 마지막 접속 이후 세계 시간이 흐른 경우 미접속 자율 사건을 먼저 생성 */
+  try {
+    processOfflineForUser(userId);
+  } catch (err) {
+    console.warn('[offline] 자율 사건 처리 실패:', (err as Error).message);
+  }
   await processProactive(userId);
   const rows = db
     .prepare('SELECT * FROM conversations WHERE user_id = ? ORDER BY pinned DESC, last_message_at DESC')
@@ -256,7 +265,7 @@ export async function getConversationDetail(conversationId: string, userId: stri
   const character = characterRow(conv.characterId);
   if (!character) throw Object.assign(new Error('character not found'), { status: 404 });
   const world = worldOf(character);
-  const clock = tickClock(world.id);
+  const clock = tickClock(world.id, userId);
   const emotions = getEmotionState(userId, character.id);
   const detailConv = getConversationRow(conv.id)!;
   return {
@@ -295,7 +304,7 @@ export async function processProactive(userId: string): Promise<{ generated: num
     const character = characterRow(conv.characterId);
     if (!character) continue;
     const world = worldOf(character);
-    const clock = tickClock(world.id);
+    const clock = tickClock(world.id, userId);
     const scale = clock.mode === 'paused' ? 0 : clock.timeScale;
     if (scale <= 0) continue;
 
@@ -385,7 +394,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
   const content = rawContent.slice(0, 2000);
   const action = actionText.slice(0, 500);
 
-  const clockBefore = tickClock(world.id);
+  const clockBefore = tickClock(world.id, userId);
   const nowIsoStr = nowIso();
   const userMsgId = uid('msg');
   const history = getMessages(conv.id, 30);
@@ -471,13 +480,40 @@ export async function sendMessage(conversationId: string, userId: string, input:
     createdAt: nowIsoStr,
   });
 
-  /* 4. 장기 기억 검색 — 6단계 하이브리드(키워드+BM25+로컬 임베딩) */
   const query = `${content} ${action}`.trim();
-  const hits = searchMemories(existingMutable, query, { nowIso: nowIsoStr, limit: 5, mode: 'hybrid' });
+
+  /* 7단계: 비밀 접근 제어(Secret Gate) — 공개 조건 충족 시에만 비밀을 공개하고 로그 기록 */
+  const secretEval = evaluateSecretReveals({
+    userId,
+    character,
+    world,
+    conversationId: conv.id,
+    text: query,
+    trustValue: savedEmotions.values.trust ?? 0,
+    messageExcerpt: truncate(content || action, 100),
+    excludeMemoryIds: extracted.map((m) => m.id),
+  });
+  const revealedNowIds = new Set(secretEval.revealedMemories.map((m) => m.id));
+  /* 아직 공개 조건을 충족하지 못한 비밀은 검색 후보에서도 제외해 API·프롬프트 유출을 막는다 */
+  const searchPool = existingMutable.filter(
+    (m) => !isSecretMemory(m) || revealedNowIds.has(m.id) || secretRevealedToPlayer(userId, m.id, character.id),
+  );
+
+  /* 4. 장기 기억 검색 — 6단계 하이브리드(키워드+BM25+로컬 임베딩) */
+  const hits = searchMemories(searchPool, query, { nowIso: nowIsoStr, limit: 5, mode: 'hybrid' });
+
+  /* 7단계: 대화 속 다른 캐릭터 언급·칭찬·험담·갈등·약속으로 관계 동적 갱신 */
+  let relationUpdates: SendMessageResponse['relationUpdates'] = [];
+  try {
+    relationUpdates = applyConversationRelationUpdates(userId, world, character, query);
+  } catch (err) {
+    console.warn('[relations] 동적 관계 갱신 실패:', (err as Error).message);
+  }
 
   /* 5. 응답 생성 (외부 LLM 실패 시 로컬 엔진 자동 폴백) — 모드·길이·말투 반영 */
   const provider = getProvider();
   const seed = hashString(`${conv.id}:${userMsgId}`);
+  const firstReveal = secretEval.reveals[0] ?? null;
   const ctx: ReplyContext = {
     character,
     world,
@@ -495,6 +531,10 @@ export async function sendMessage(conversationId: string, userId: string, input:
     mode: conv.mode,
     replyLength: conv.replyLength,
     formalityMode: conv.formalityMode,
+    revealedSecret: firstReveal
+      ? { memoryId: firstReveal.memoryId, content: firstReveal.content, conditionDetail: firstReveal.conditionDetail }
+      : null,
+    blockedSecretCount: secretEval.lockedCount,
   };
 
   let reply;
@@ -540,7 +580,10 @@ export async function sendMessage(conversationId: string, userId: string, input:
   }
 
   /* 7. 사용한 기억 접근 기록 */
-  const hitsById = new Map(hits.map((h) => [h.id, h]));
+  const hitsById = new Map<string, Memory>([
+    ...hits.map((h) => [h.id, h] as const),
+    ...secretEval.revealedMemories.map((m) => [m.id, m] as const),
+  ]);
   const usedMemories: MemoryHitBrief[] = reply.usedMemoryIds
     .map((id) => hitsById.get(id))
     .filter((m): m is NonNullable<typeof m> => !!m)
@@ -556,7 +599,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
   }
 
   /* 8. 응답 메시지 저장 */
-  const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000)); // 대화 한 턴에 세계 시간 몇 분 경과
+  const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000), userId); // 대화 한 턴에 세계 시간 몇 분 경과
   const replyCreatedAt = new Date().toISOString();
   const replyMessage = insertMessageRow({
     conversationId: conv.id,
@@ -631,6 +674,13 @@ export async function sendMessage(conversationId: string, userId: string, input:
     stage: computeStage(character, world, clockAfter, savedEmotions),
     summary: autoSummary,
     summaryMemories,
+    relationUpdates,
+    secretReveals: secretEval.reveals,
+    secretGate: {
+      lockedCount: secretEval.lockedCount,
+      revealedCount: secretEval.reveals.length,
+      blockedOtherCount: 0,
+    },
   };
 }
 
@@ -761,11 +811,14 @@ export async function regenerateReply(
 
   db.prepare('DELETE FROM messages WHERE id = ?').run(target.id);
 
-  const clockBefore = tickClock(world.id);
+  const clockBefore = tickClock(world.id, userId);
   const emotions = getEmotionState(userId, character.id);
   const allMemories = listMemories(character.id, userId);
   const query = `${userMsg.content} ${userMsg.actionText}`.trim();
-  const hits = searchMemories(allMemories, query, { limit: 5, mode: 'hybrid' });
+  const searchPool = allMemories.filter(
+    (m) => !isSecretMemory(m) || secretRevealedToPlayer(userId, m.id, character.id),
+  );
+  const hits = searchMemories(searchPool, query, { limit: 5, mode: 'hybrid' });
   const intent = detectIntent(userMsg.content || userMsg.actionText);
   const mood = moodFromEmotions(emotions.values);
   const seed = hashString(`${conv.id}:${target.id}:regen:${Date.now()}`);
@@ -786,6 +839,7 @@ export async function regenerateReply(
     mode: conv.mode,
     replyLength: conv.replyLength,
     formalityMode: conv.formalityMode,
+    blockedSecretCount: allMemories.filter((m) => isSecretMemory(m) && !secretRevealedToPlayer(userId, m.id, character.id)).length,
   };
   const provider = getProvider();
   let reply: Awaited<ReturnType<typeof provider.generateReply>>;
@@ -801,7 +855,7 @@ export async function regenerateReply(
     .filter((m): m is NonNullable<typeof m> => !!m)
     .map((m) => ({ ...memoryToBrief(m), score: m.score ?? 0 }));
   touchMemories(usedMemories.map((m) => m.id));
-  const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000));
+  const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000), userId);
   const replyCreatedAt = new Date().toISOString();
   const replyMessage = insertMessageRow({
     conversationId: conv.id,

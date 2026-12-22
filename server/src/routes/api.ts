@@ -51,6 +51,17 @@ import {
   type WorldDetailResponse,
   type WorldEvent,
   type WorldListResponse,
+  type AutonomousSimulateResponse,
+  type CharacterSecretsResponse,
+  type GroupConversation,
+  type GroupDetailResponse,
+  type GroupSendResponse,
+  type OfflineSummaryResponse,
+  type RelationPatchRequest,
+  type RelationPatchResponse,
+  type SecretGateOverview,
+  type SecretRevealLog,
+  type WorldRelationsResponse,
 } from '@ai-roleplay/shared';
 import { db, transaction, countRows, makeShareCode } from '../db.js';
 import { LOCAL_USER_ID, MAX_IMAGE_BYTES, SESSION_TTL_DAYS, UPLOADS_DIR } from '../config.js';
@@ -73,7 +84,6 @@ import {
   rowToWorld,
 } from '../mappers.js';
 import {
-  advanceClock,
   favoriteIdsFor,
   getConversationRow,
   getWorldEvents,
@@ -85,6 +95,33 @@ import {
   worldAccessible,
   worldRowByIdOrSlug,
 } from '../services/store.js';
+import {
+  getWorldRelations,
+  listEffectiveRelationsForCharacter,
+  patchRelation,
+  resetRelation,
+} from '../services/relations.js';
+import {
+  getCharacterSecrets,
+  getSecretGateOverview,
+  listSecretReveals,
+  updateMemorySharedWith,
+} from '../services/secrets.js';
+import {
+  ackAllOffline,
+  advanceAndGenerate,
+  getOfflineSummary,
+  processOfflineForUser,
+  simulateOffline,
+} from '../services/autonomous.js';
+import {
+  createGroup,
+  deleteGroup,
+  getGroupDetail,
+  listGroups,
+  sendGroupMessage,
+  updateGroup,
+} from '../services/groups.js';
 import {
   countsByType,
   getEmotionState,
@@ -319,11 +356,10 @@ api.post('/worlds', (req, res) => {
     userId,
     now,
   );
-  db.prepare(`INSERT INTO world_clock(world_id, mode, time_scale, current_time, last_tick_at) VALUES (?, 'realtime', 1, ?, ?)`).run(
-    id,
-    now,
-    now,
-  );
+  db.prepare(
+    `INSERT OR IGNORE INTO world_clock(user_id, world_id, mode, time_scale, current_time, last_tick_at)
+     VALUES (?, ?, 'realtime', 1, ?, ?)`,
+  ).run(userId, id, now, now);
   const row = db.prepare('SELECT * FROM worlds WHERE id = ?').get(id);
   return res.status(201).json(worldWithCount(rowToWorld(row as Record<string, unknown>), userId));
 });
@@ -339,7 +375,7 @@ api.get('/worlds/:idOrSlug', wrap(async (req, res) => {
   const userId = getUserId(req);
   const world = worldRowByIdOrSlug(String(req.params.idOrSlug));
   if (!world || !worldAccessible(world, userId)) return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
-  const clock = tickClock(world.id);
+  const clock = tickClock(world.id, userId);
   const fav = favoriteIdsFor(userId);
   const charRows = accessibleCharacterRows(world.id, userId);
   const characters: Character[] = charRows.map((r) => enrichCharacter(rowToCharacter(r, fav.has(String(r.id))), userId));
@@ -366,12 +402,14 @@ api.get('/worlds/:idOrSlug', wrap(async (req, res) => {
 }));
 
 api.patch('/worlds/:idOrSlug/clock', (req, res) => {
+  const userId = getUserId(req);
   const world = worldRowByIdOrSlug(String(req.params.idOrSlug));
-  if (!world || !worldAccessible(world, getUserId(req))) {
+  if (!world || !worldAccessible(world, userId)) {
     return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
   }
   const b = (req.body ?? {}) as { mode?: 'realtime' | 'fast' | 'paused'; timeScale?: number };
-  const clock = setClock(world.id, b);
+  /* 8단계: 사용자별 격리 시계 */
+  const clock = setClock(world.id, b, userId);
   return res.json(clock);
 });
 
@@ -381,15 +419,177 @@ api.post('/worlds/:idOrSlug/clock/advance', (req, res) => {
   if (!world || !worldAccessible(world, userId)) {
     return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
   }
-  const hours = Math.max(-720, Math.min(720, Number((req.body ?? {}).hours ?? 1)));
-  const clock = advanceClock(world.id, hours);
-  const label = hours >= 0 ? `+${hours}시간` : `${hours}시간`;
-  db.prepare(
-    `INSERT INTO world_events(id, user_id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
-     VALUES (?, ?, ?, NULL, NULL, 'world_event', ?, ?, ?, 1)`,
-  ).run(uid('evt'), userId, world.id, `세계 시간 진행 (${label})`, `${world.name}의 세계 시계가 ${label} 진행되었다.`, nowIso());
-  return res.json(clock);
+  const hours = Math.max(1, Math.min(240, Number((req.body ?? {}).hours ?? 1)));
+  /* 8단계: 시간 진행 시 해당 사용자 세계관의 자율 사건·관계·선제 연락도 함께 생성 */
+  const result = advanceAndGenerate(userId, world, hours);
+  return res.json(result.clock);
 });
+
+/* 8단계: "+1시간/+6시간/+하루" 시뮬레이션 — 자율 사건·관계 변화·선제 연락·부재 요약까지 한 번에 반환 */
+api.post('/worlds/:idOrSlug/offline/simulate', (req, res) => {
+  const userId = getUserId(req);
+  const world = worldRowByIdOrSlug(String(req.params.idOrSlug));
+  if (!world || !worldAccessible(world, userId)) {
+    return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
+  }
+  const hours = Number((req.body ?? {}).hours ?? 24);
+  const payload: AutonomousSimulateResponse = simulateOffline(userId, world, hours);
+  return res.json(payload);
+});
+
+/* 7단계: 세계관 관계 그래프 · 비밀 게이트 개요 */
+api.get('/worlds/:idOrSlug/relations', (req, res) => {
+  const userId = getUserId(req);
+  const world = worldRowByIdOrSlug(String(req.params.idOrSlug));
+  if (!world || !worldAccessible(world, userId)) return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
+  const payload: WorldRelationsResponse = getWorldRelations(userId, world);
+  return res.json(payload);
+});
+
+api.get('/worlds/:idOrSlug/secret-gate', (req, res) => {
+  const userId = getUserId(req);
+  const world = worldRowByIdOrSlug(String(req.params.idOrSlug));
+  if (!world || !worldAccessible(world, userId)) return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
+  const payload: SecretGateOverview = getSecretGateOverview(userId, world);
+  return res.json(payload);
+});
+
+/* 7단계: 관계 직접 편집(시드 기본값 보호 + 사용자별 오버라이드) / 초기화 */
+api.patch('/relations/:id', (req, res) => {
+  const userId = getUserId(req);
+  const b = (req.body ?? {}) as RelationPatchRequest;
+  try {
+    const payload: RelationPatchResponse = patchRelation(userId, String(req.params.id), b);
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.post('/relations/:id/reset', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    const payload: RelationPatchResponse = resetRelation(userId, String(req.params.id));
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+/* 8단계: 미접속 자율 사건 요약 / 확인 */
+api.get('/offline-summary', (req, res) => {
+  const userId = getUserId(req);
+  processOfflineForUser(userId);
+  const payload: OfflineSummaryResponse = getOfflineSummary(userId, { touch: false });
+  return res.json(payload);
+});
+
+api.post('/offline-summary/ack', (req, res) => {
+  const userId = getUserId(req);
+  const payload: OfflineSummaryResponse = ackAllOffline(userId);
+  return res.json(payload);
+});
+
+/* 7단계: 비밀 공개 로그 / 캐릭터별 비밀(다른 캐릭터 시점에서는 차단) */
+api.get('/secret-reveals', (req, res) => {
+  const userId = getUserId(req);
+  const { worldId, characterId, world } = req.query as { worldId?: string; characterId?: string; world?: string };
+  let resolvedWorldId: string | undefined;
+  if (worldId || world) {
+    const w = worldRowByIdOrSlug(String(worldId ?? world));
+    if (!w || !worldAccessible(w, userId)) return res.status(404).json({ error: '세계관을 찾을 수 없습니다.' });
+    resolvedWorldId = w.id;
+  }
+  const reveals: SecretRevealLog[] = listSecretReveals(userId, { worldId: resolvedWorldId, characterId, limit: 80 });
+  return res.json({ reveals });
+});
+
+api.get('/characters/:id/secrets', (req, res) => {
+  const userId = getUserId(req);
+  const ch = characterRow(String(req.params.id));
+  if (!ch || !characterAccessible(userId, ch)) return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
+  const viewer = String((req.query as { viewerCharacterId?: string }).viewerCharacterId ?? '').trim() || null;
+  try {
+    const payload: CharacterSecretsResponse = getCharacterSecrets(userId, ch.id, viewer);
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+/* 8단계: 단체 대화(Group Chat) */
+api.get('/groups', (req, res) => {
+  const userId = getUserId(req);
+  return res.json({ groups: listGroups(userId) });
+});
+
+api.post('/groups', (req, res) => {
+  const userId = getUserId(req);
+  const b = (req.body ?? {}) as { characterIds?: string[]; title?: string; mode?: GroupConversation['mode'] };
+  try {
+    const group: GroupConversation = createGroup(userId, {
+      characterIds: Array.isArray(b.characterIds) ? b.characterIds : [],
+      title: b.title,
+      mode: b.mode,
+    });
+    return res.status(201).json(group);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.get('/groups/:id', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    const payload: GroupDetailResponse = getGroupDetail(userId, String(req.params.id));
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.patch('/groups/:id', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    const updated = updateGroup(userId, String(req.params.id), {
+      title: (req.body ?? {}).title === undefined ? undefined : String((req.body ?? {}).title),
+    });
+    return res.json(updated);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.delete('/groups/:id', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    return res.json(deleteGroup(userId, String(req.params.id)));
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.post('/groups/:id/messages', wrap(async (req, res) => {
+  const userId = getUserId(req);
+  const b = (req.body ?? {}) as { content?: string; actionText?: string };
+  try {
+    const payload: GroupSendResponse = await sendGroupMessage(userId, String(req.params.id), {
+      content: String(b.content ?? ''),
+      actionText: String(b.actionText ?? ''),
+    });
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
 
 api.get('/worlds/:idOrSlug/events', (req, res) => {
   const userId = getUserId(req);
@@ -520,17 +720,10 @@ api.get('/characters/:id', wrap(async (req, res) => {
   if (!worldAccessible(world, userId) && ch.ownerId !== userId) {
     return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
   }
-  const clock = tickClock(world.id);
+  const clock = tickClock(world.id, userId);
   const emotions = getEmotionState(userId, ch.id);
-  const relRows = db
-    .prepare('SELECT * FROM character_relations WHERE from_character_id = ? OR to_character_id = ? ORDER BY updated_at DESC')
-    .all(ch.id, ch.id) as Record<string, unknown>[];
-  const relations: CharacterRelation[] = relRows.map((r) => {
-    const rel = rowToRelation(r);
-    const from = characterRow(rel.fromCharacterId);
-    const to = characterRow(rel.toCharacterId);
-    return { ...rel, fromName: from?.name, toName: to?.name };
-  });
+  /* 7단계: 시드 기본값 + 사용자별 오버라이드를 병합한 유효 관계(배지·최근 사건 포함) */
+  const relations: CharacterRelation[] = listEffectiveRelationsForCharacter(userId, ch.id);
   const memories = listMemories(ch.id, userId);
   const storyRows = db
     .prepare('SELECT * FROM stories WHERE character_id = ? ORDER BY updated_at DESC')
@@ -1040,6 +1233,7 @@ api.post('/characters/:id/memories', (req, res) => {
     pinned?: boolean;
     locked?: boolean;
     accessScope?: string;
+    sharedWith?: string[];
     conversationId?: string;
   };
   const type = b.type as MemoryType;
@@ -1062,7 +1256,16 @@ api.post('/characters/:id/memories', (req, res) => {
     locked: !!b.locked,
     accessScope: scope,
   });
-  return res.status(201).json(created);
+  let out = created;
+  if (Array.isArray(b.sharedWith) && b.sharedWith.length > 0) {
+    try {
+      out = updateMemorySharedWith(userId, created.id, b.sharedWith);
+    } catch (err) {
+      const e = err as Error & { status?: number };
+      return res.status(e.status ?? 400).json({ error: e.message });
+    }
+  }
+  return res.status(201).json(out);
 });
 
 /* ── 6단계: 기억 타임라인 · 충돌 검토 · 내보내기 (반드시 /memories/:id 앞에 등록) ── */
@@ -1139,6 +1342,7 @@ api.get('/memories/:id', (req, res) => {
 });
 
 api.patch('/memories/:id', (req, res) => {
+  const userId = getUserId(req);
   const m = ownedMemory(req, res);
   if (!m) return;
   const id = m.id;
@@ -1172,12 +1376,39 @@ api.patch('/memories/:id', (req, res) => {
     sets.push('access_scope = ?');
     params.push(String(b.accessScope));
   }
-  if (sets.length === 0) return res.json(m);
-  sets.push('updated_at = ?');
-  params.push(nowIso(), id);
-  db.prepare(`UPDATE memories SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  if (sets.length > 0) {
+    sets.push('updated_at = ?');
+    params.push(nowIso(), id);
+    db.prepare(`UPDATE memories SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  }
+  /* 7단계: 비밀 공유 허용 목록(shared_with) — 같은 세계관 캐릭터에게만 명시 공유 */
+  if ('sharedWith' in b) {
+    try {
+      updateMemorySharedWith(userId, id, b.sharedWith);
+    } catch (err) {
+      const e = err as Error & { status?: number };
+      return res.status(e.status ?? 400).json({ error: e.message });
+    }
+  }
   return res.json(getMemory(id));
 });
+
+api.post('/memories/:id/share', (req, res) => {
+  const m = ownedMemory(req, res);
+  if (!m) return;
+  const b = (req.body ?? {}) as { characterIds?: unknown; sharedWith?: unknown };
+  try {
+    const updated = updateMemorySharedWith(userIdFromBodyReq(req), m.id, b.characterIds ?? b.sharedWith ?? []);
+    return res.json(updated);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+function userIdFromBodyReq(req: Req): string {
+  return getUserId(req);
+}
 
 api.delete('/memories/:id', (req, res) => {
   const m = ownedMemory(req, res);
@@ -1484,6 +1715,12 @@ const BACKUP_TABLES = [
   'favorites',
   'conversation_summaries',
   'memory_conflicts',
+  'relation_events',
+  'secret_reveals',
+  'group_conversations',
+  'group_members',
+  'group_messages',
+  'user_presence',
 ] as const;
 
 api.get('/backup', (req, res) => {
@@ -1504,18 +1741,29 @@ api.get('/backup', (req, res) => {
   data.character_relations = ownCharIds.length
     ? (db
         .prepare(
-          `SELECT * FROM character_relations WHERE from_character_id IN (${inList(ownCharIds)}) OR to_character_id IN (${inList(ownCharIds)})`,
+          `SELECT * FROM character_relations WHERE (user_id IS NULL OR user_id = ?)
+             AND (from_character_id IN (${inList(ownCharIds)}) OR to_character_id IN (${inList(ownCharIds)}))`,
         )
-        .all(...ownCharIds, ...ownCharIds) as Record<string, unknown>[])
+        .all(userId, ...ownCharIds, ...ownCharIds) as Record<string, unknown>[])
     : [];
   data.conversations = db.prepare(`SELECT * FROM conversations WHERE user_id = ?`).all(userId) as Record<string, unknown>[];
   data.messages = ownConvIds.length
     ? (db.prepare(`SELECT * FROM messages WHERE conversation_id IN (${inList(ownConvIds)})`).all(...ownConvIds) as Record<string, unknown>[])
     : [];
   data.world_events = db.prepare(`SELECT * FROM world_events WHERE user_id = ?`).all(userId) as Record<string, unknown>[];
-  data.world_clock = ownWorldIds.length
-    ? (db.prepare(`SELECT * FROM world_clock WHERE world_id IN (${inList(ownWorldIds)})`).all(...ownWorldIds) as Record<string, unknown>[])
+  data.world_clock = db.prepare('SELECT * FROM world_clock WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  const ownGroups = db.prepare('SELECT id FROM group_conversations WHERE user_id = ?').all(userId) as { id: string }[];
+  const ownGroupIds = ownGroups.map((g) => g.id);
+  data.relation_events = db.prepare('SELECT * FROM relation_events WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.secret_reveals = db.prepare('SELECT * FROM secret_reveals WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.group_conversations = db.prepare('SELECT * FROM group_conversations WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.group_members = ownGroupIds.length
+    ? (db.prepare(`SELECT * FROM group_members WHERE group_id IN (${inList(ownGroupIds)})`).all(...ownGroupIds) as Record<string, unknown>[])
     : [];
+  data.group_messages = ownGroupIds.length
+    ? (db.prepare(`SELECT * FROM group_messages WHERE group_id IN (${inList(ownGroupIds)})`).all(...ownGroupIds) as Record<string, unknown>[])
+    : [];
+  data.user_presence = db.prepare('SELECT * FROM user_presence WHERE user_id = ?').all(userId) as Record<string, unknown>[];
   data.character_schedules = ownCharIds.length
     ? (db
         .prepare(`SELECT * FROM character_schedules WHERE character_id IN (${inList(ownCharIds)})`)
@@ -1557,6 +1805,12 @@ api.post('/backup/restore', (req, res) => {
   try {
     transaction(() => {
       /* 1) 현재 사용자의 기존 데이터만 삭제 (다른 사용자 데이터는 보존) */
+      db.prepare('DELETE FROM group_messages WHERE group_id IN (SELECT id FROM group_conversations WHERE user_id = ?)').run(userId);
+      db.prepare('DELETE FROM group_members WHERE group_id IN (SELECT id FROM group_conversations WHERE user_id = ?)').run(userId);
+      db.prepare('DELETE FROM group_conversations WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM relation_events WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM secret_reveals WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM character_relations WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)').run(userId);
       db.prepare('DELETE FROM conversation_summaries WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM memory_conflicts WHERE user_id = ?').run(userId);
@@ -1578,6 +1832,11 @@ api.post('/backup/restore', (req, res) => {
         favorites: { user_id: userId },
         conversation_summaries: { user_id: userId },
         memory_conflicts: { user_id: userId },
+        relation_events: { user_id: userId },
+        secret_reveals: { user_id: userId },
+        group_conversations: { user_id: userId },
+        world_clock: { user_id: userId },
+        user_presence: { user_id: userId },
       };
 
       for (const t of BACKUP_TABLES) {

@@ -51,36 +51,65 @@ export function toggleFavoriteFor(userId: string, characterId: string): boolean 
   return true;
 }
 
-/* ── 세계 시계 ──────────────────────────────────────────── */
-export function getClock(worldId: string): WorldClock {
-  const row = db.prepare('SELECT * FROM world_clock WHERE world_id = ?').get(worldId);
+/* ── 세계 시계 (8단계: user_id별 격리) ──────────────────── */
+const FAST_DEFAULT_WORLDS = new Set(['academy', 'scifi']);
+
+/** 사용자별 세계 시계가 없으면 만든다 — 기본 모드는 시드와 동일(학원물·SF 가속 ×60, 나머지 실시간 ×1) */
+export function ensureClock(userId: string, worldId: string): void {
+  const exists = db.prepare('SELECT 1 AS x FROM world_clock WHERE user_id = ? AND world_id = ?').get(userId, worldId);
+  if (exists) return;
+  const w = db.prepare('SELECT slug FROM worlds WHERE id = ?').get(worldId) as { slug?: string } | undefined;
+  const fast = !!w?.slug && FAST_DEFAULT_WORLDS.has(w.slug);
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO world_clock(user_id, world_id, mode, time_scale, current_time, last_tick_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(userId, worldId, fast ? 'fast' : 'realtime', fast ? 60 : 1, now, now);
+}
+
+export function getClock(worldId: string, userId: string): WorldClock {
+  ensureClock(userId, worldId);
+  const row = db.prepare('SELECT * FROM world_clock WHERE user_id = ? AND world_id = ?').get(userId, worldId);
   if (!row) throw new Error(`clock not found for world ${worldId}`);
   return rowToClock(row as Record<string, unknown>);
 }
 
 /** 실제 경과 시간 × time_scale 만큼 세계 시간을 진행시킨다 (혼합형 시간: realtime=1 · fast=60 · paused=정지) */
-export function tickClock(worldId: string): WorldClock {
-  const clock = getClock(worldId);
+export function tickClock(worldId: string, userId: string): WorldClock {
+  const clock = getClock(worldId, userId);
   const now = Date.now();
+  const curMs = Date.parse(clock.currentTime);
   const last = Date.parse(clock.lastTickAt);
+  /* 기존 DB에 시간만 저장된 비정상 값이 있어도 자가 복구한다 */
+  if (!Number.isFinite(curMs) || !Number.isFinite(last)) {
+    const nowIso = new Date(now).toISOString();
+    db.prepare('UPDATE world_clock SET current_time = ?, last_tick_at = ? WHERE user_id = ? AND world_id = ?').run(
+      Number.isFinite(curMs) ? clock.currentTime : nowIso,
+      nowIso,
+      userId,
+      worldId,
+    );
+    return getClock(worldId, userId);
+  }
   const elapsedRealMs = Math.min(Math.max(0, now - last), 6 * 3600_000);
   if (clock.mode === 'paused') {
-    db.prepare('UPDATE world_clock SET last_tick_at = ? WHERE world_id = ?').run(new Date(now).toISOString(), worldId);
-    return getClock(worldId);
+    db.prepare('UPDATE world_clock SET last_tick_at = ? WHERE user_id = ? AND world_id = ?').run(new Date(now).toISOString(), userId, worldId);
+    return getClock(worldId, userId);
   }
   const advancedMs = elapsedRealMs * clock.timeScale;
   const newTime = new Date(Date.parse(clock.currentTime) + advancedMs).toISOString();
-  db.prepare('UPDATE world_clock SET current_time = ?, last_tick_at = ? WHERE world_id = ?').run(
+  db.prepare('UPDATE world_clock SET current_time = ?, last_tick_at = ? WHERE user_id = ? AND world_id = ?').run(
     newTime,
     new Date(now).toISOString(),
+    userId,
     worldId,
   );
-  return getClock(worldId);
+  return getClock(worldId, userId);
 }
 
-export function setClock(worldId: string, patch: { mode?: WorldClock['mode']; timeScale?: number }): WorldClock {
-  tickClock(worldId);
-  const current = getClock(worldId);
+export function setClock(worldId: string, patch: { mode?: WorldClock['mode']; timeScale?: number }, userId: string): WorldClock {
+  tickClock(worldId, userId);
+  const current = getClock(worldId, userId);
   let mode = patch.mode ?? current.mode;
   let scale = current.timeScale;
   if (patch.mode === 'realtime') scale = 1;
@@ -90,19 +119,20 @@ export function setClock(worldId: string, patch: { mode?: WorldClock['mode']; ti
     if (scale === 0) mode = 'paused';
     else if (mode === 'paused') mode = scale === 1 ? 'realtime' : 'fast';
   }
-  db.prepare('UPDATE world_clock SET mode = ?, time_scale = ? WHERE world_id = ?').run(mode, scale, worldId);
-  return getClock(worldId);
+  db.prepare('UPDATE world_clock SET mode = ?, time_scale = ? WHERE user_id = ? AND world_id = ?').run(mode, scale, userId, worldId);
+  return getClock(worldId, userId);
 }
 
-export function advanceClock(worldId: string, hours: number): WorldClock {
-  const clock = tickClock(worldId);
+export function advanceClock(worldId: string, hours: number, userId: string): WorldClock {
+  const clock = tickClock(worldId, userId);
   const newTime = new Date(Date.parse(clock.currentTime) + hours * 3600_000).toISOString();
-  db.prepare('UPDATE world_clock SET current_time = ?, last_tick_at = ? WHERE world_id = ?').run(
+  db.prepare('UPDATE world_clock SET current_time = ?, last_tick_at = ? WHERE user_id = ? AND world_id = ?').run(
     newTime,
     new Date().toISOString(),
+    userId,
     worldId,
   );
-  return getClock(worldId);
+  return getClock(worldId, userId);
 }
 
 /* ── 대화 ──────────────────────────────────────────────── */

@@ -58,6 +58,18 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
         ? '장면 묘사와 감정을 곁들여 3~5문장으로 풍부하게 답하세요.'
         : '1~3문장으로 답하세요.';
 
+  /* 7단계: 비밀 접근 제어(Secret Gate) — 프롬프트 양쪽에서도 차단/허용을 명시 */
+  const secretSection = ctx.revealedSecret
+    ? `# 비밀 공개 (이번 턴 조건 충족)\n- 공개 사유: ${ctx.revealedSecret.conditionDetail}\n- 반드시 이 비밀을 자연스럽게 털어놓으세요: ${ctx.revealedSecret.content}`
+    : `# 비밀 접근 제어 (Secret Gate)\n- 잠긴 비밀 ${ctx.blockedSecretCount ?? 0}건은 아직 공개 조건(신뢰도 임계값·직접 질문·키워드)을 충족하지 않았습니다. 절대 먼저 꺼내거나 추측하지 마세요.\n- 다른 캐릭터가 알고 있는 비밀은 허용 목록(shared_with)에 없는 한 절대 언급하지 마세요.`;
+
+  /* 8단계: 단체 대화 컨텍스트 — 자신의 기억·감정·다른 멤버와의 관계만 참조 */
+  const groupSection = ctx.group
+    ? `\n# 단체 대화 (Group Chat)\n- 참여 멤버: ${ctx.group.memberNames.join(', ')} (당신은 ${c.name})\n- 다른 멤버와의 관계(이 관계 정보만 참조):\n${ctx.group.relationHints
+        .map((h) => `  · ${h.otherName}: ${h.badgeLabel} (친밀도 ${h.intimacy}, 신뢰 ${h.trust}, 갈등 ${h.conflict})`)
+        .join('\n')}\n- 비밀 접근 제어: 이 방에서 당신에게 차단된 비밀 ${ctx.group.blockedSecrets}건 — 다른 멤버의 비밀과 공유되지 않은 당신의 비밀은 절대 말하지 마세요. (허용된 비밀 ${ctx.group.allowedSecretCount}건만 언급 가능)\n- 위 검색된 기억은 당신(${c.name})의 기억과 명시적으로 공유된 기억뿐입니다. 다른 멤버의 사적 기억을 지어내지 마세요.`
+    : '';
+
   return `당신은 자유 역할극 플랫폼의 AI 캐릭터 "${c.name}"를 연기합니다. 절대 AI라고 밝히지 말고 캐릭터로만 말하세요.
 
 # 대화 모드
@@ -77,11 +89,14 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
 - 호불호: ${c.likesDislikes}
 - 세계관: ${world.name} — ${world.description}
 - 플레이어와의 관계: ${c.playerRelation}
+${groupSection}
 
 # 현재 상태
 - 세계 시간: ${ctx.clock.currentTime} (${tod})
 - 감정 수치(0~100): ${emotionLines}
 - 현재 기분: ${ctx.mood} / 발화 의도: ${ctx.intent}
+
+${secretSection}
 
 # 검색된 기억 (7종 기억 파이프라인이 이번 턴에 불러온 것 — 자연스럽게 필요할 때만 언급)
 ${memoryLines}
@@ -92,7 +107,8 @@ ${history || '(첫 대화)'}
 # 규칙
 - 캐릭터의 말투와 감정을 일관되게 유지하고, 한국어로 답하세요. (${modeMeta.label} · ${lengthLine} · ${formalityLine})
 - 플레이어의 행동 묘사(*...*)가 있으면 반응해 주세요.
-- 기억은 억지로 나열하지 말고, 대화 흐름에 맞을 때만 한 가지만 자연스럽게 녹이세요. 비밀 기억은 강한 계기가 있을 때만 꺼내세요.
+- 기억은 억지로 나열하지 말고, 대화 흐름에 맞을 때만 한 가지만 자연스럽게 녹이세요. 비밀 기억은 위 공개 조건을 충족했을 때만 꺼내세요.
+- 다른 캐릭터의 비밀(🔒 차단됨)은 어떤 경우에도 언급하지 마세요.
 - 플레이어의 새 사실(이름·취향·사건·약속·비밀)은 newMemories에 3인칭 문장으로 추출하세요(최대 3개).
 - ${JSON_SCHEMA_HINT}`;
 }

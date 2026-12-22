@@ -19,6 +19,9 @@ import type {
   Memory,
   MemoryHitBrief,
   MemoryType,
+  RelationEvent,
+  RelationEventKind,
+  SecretRevealLog,
   Story,
   StoryBranch,
   User,
@@ -27,6 +30,9 @@ import type {
   World,
   WorldClock,
   WorldEvent,
+  GroupConversation,
+  GroupMessage,
+  GroupMember,
 } from '@ai-roleplay/shared';
 import { emotionStateToValues } from './ai/emotion.js';
 import { safeJsonParse } from './util.js';
@@ -185,6 +191,7 @@ export function rowToMemory(r: Row): Memory {
     pinned: !!r.pinned,
     locked: !!r.locked,
     accessScope: String(r.access_scope ?? 'character') as Memory['accessScope'],
+    sharedWith: safeJsonParse<string[]>(r.shared_with, []).filter((x) => typeof x === 'string'),
     conflictFlag: !!r.conflict_flag,
     sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
     createdAt: String(r.created_at),
@@ -230,6 +237,90 @@ export function rowToRelation(r: Row): CharacterRelation {
     conflict: Number(r.conflict ?? 0),
     recentEvent: r.recent_event ? String(r.recent_event) : null,
     updatedAt: String(r.updated_at),
+    userId: r.user_id ? String(r.user_id) : null,
+    isOverride: !!r.is_override,
+    baseRelationId: r.base_relation_id ? String(r.base_relation_id) : null,
+  };
+}
+
+export function rowToRelationEvent(r: Row): RelationEvent {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    worldId: String(r.world_id),
+    relationId: r.relation_id ? String(r.relation_id) : null,
+    fromCharacterId: String(r.from_character_id),
+    toCharacterId: String(r.to_character_id),
+    kind: String(r.kind ?? 'mention') as RelationEventKind,
+    summary: String(r.summary ?? ''),
+    deltaIntimacy: Number(r.delta_intimacy ?? 0),
+    deltaTrust: Number(r.delta_trust ?? 0),
+    deltaConflict: Number(r.delta_conflict ?? 0),
+    source: String(r.source ?? 'conversation') as RelationEvent['source'],
+    createdAt: String(r.created_at),
+    fromName: r.from_name ? String(r.from_name) : undefined,
+    toName: r.to_name ? String(r.to_name) : undefined,
+  };
+}
+
+export function rowToSecretReveal(r: Row): SecretRevealLog {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    worldId: String(r.world_id),
+    memoryId: String(r.memory_id),
+    ownerCharacterId: String(r.owner_character_id),
+    revealedToCharacterId: r.revealed_to_character_id ? String(r.revealed_to_character_id) : null,
+    conversationId: r.conversation_id ? String(r.conversation_id) : null,
+    conditionType: String(r.condition_type ?? 'direct_question') as SecretRevealLog['conditionType'],
+    conditionDetail: String(r.condition_detail ?? ''),
+    messageExcerpt: String(r.message_excerpt ?? ''),
+    createdAt: String(r.created_at),
+    ownerName: r.owner_name ? String(r.owner_name) : undefined,
+    revealedToName: r.revealed_to_name ? String(r.revealed_to_name) : null,
+    memoryContent: r.memory_content ? String(r.memory_content) : undefined,
+  };
+}
+
+export function rowToGroup(r: Row): GroupConversation {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    worldId: String(r.world_id),
+    title: String(r.title),
+    mode: (['free', 'story', 'roleplay'].includes(String(r.mode)) ? String(r.mode) : 'free') as GroupConversation['mode'],
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    lastMessageAt: String(r.last_message_at),
+    members: [],
+  };
+}
+
+export function rowToGroupMember(r: Row): GroupMember {
+  return {
+    characterId: String(r.character_id ?? r.id),
+    name: String(r.name ?? ''),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    color: String(r.color ?? '#7C5CFF'),
+    tagline: String(r.tagline ?? ''),
+    sortOrder: Number(r.sort_order ?? 0),
+  };
+}
+
+export function rowToGroupMessage(r: Row): GroupMessage {
+  return {
+    id: String(r.id),
+    groupId: String(r.group_id),
+    role: String(r.role) as GroupMessage['role'],
+    characterId: r.character_id ? String(r.character_id) : null,
+    characterName: String(r.character_name ?? ''),
+    content: String(r.content),
+    actionText: String(r.action_text ?? ''),
+    thought: String(r.thought_text ?? ''),
+    emotionDelta: safeJsonParse<GroupMessage['emotionDelta']>(r.emotion_delta, {}),
+    memoriesUsed: safeJsonParse<GroupMessage['memoriesUsed']>(r.memories_used, []),
+    secretReveal: !!r.secret_reveal,
+    createdAt: String(r.created_at),
   };
 }
 
@@ -326,12 +417,14 @@ export function rowToEvent(r: Row): WorldEvent {
     description: String(r.description ?? ''),
     occurredAt: String(r.occurred_at),
     acknowledged: !!r.acknowledged,
+    userId: r.user_id ? String(r.user_id) : null,
   };
 }
 
 export function rowToClock(r: Row): WorldClock {
   return {
     worldId: String(r.world_id),
+    userId: r.user_id ? String(r.user_id) : undefined,
     mode: String(r.mode ?? 'realtime') as WorldClock['mode'],
     timeScale: Number(r.time_scale ?? 1),
     currentTime: String(r.current_time),
