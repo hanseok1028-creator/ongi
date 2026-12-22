@@ -24,6 +24,16 @@ import type {
   SecretRevealLog,
   Story,
   StoryBranch,
+  StoryProgress,
+  StoryEndingRecord,
+  StoryEndingType,
+  UsageLog,
+  SafetyLog,
+  SafetyCategory,
+  SafetyAction,
+  CharacterReport,
+  BlockedCharacter,
+  EmotionKey,
   User,
   VoiceMeta,
   VoiceSettings,
@@ -34,6 +44,7 @@ import type {
   GroupMessage,
   GroupMember,
 } from '@ai-roleplay/shared';
+import { EMOTIONS, EMOTION_VOICE_PROFILES, REPORT_REASONS, SAFETY_CATEGORY_META } from '@ai-roleplay/shared';
 import { emotionStateToValues } from './ai/emotion.js';
 import { safeJsonParse } from './util.js';
 
@@ -93,6 +104,17 @@ export function normalizeVoiceSettings(input: unknown): VoiceSettings {
   const v = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const rawRate = typeof v.rate === 'number' && Number.isFinite(v.rate) ? v.rate : 1;
   const rate = Math.max(0.7, Math.min(1.4, Math.round(rawRate * 100) / 100));
+  /* 9단계: 감정별 음성 프로필 — 기본 EMOTION_VOICE_PROFILES 위에 저장된 override 를 병합 */
+  const rawProfiles = v.emotionProfiles && typeof v.emotionProfiles === 'object' ? (v.emotionProfiles as Record<string, unknown>) : {};
+  const emotionProfiles: NonNullable<VoiceSettings['emotionProfiles']> = {};
+  for (const k of EMOTIONS) {
+    const base = EMOTION_VOICE_PROFILES[k as EmotionKey];
+    const o = rawProfiles[k];
+    const ov = o && typeof o === 'object' ? (o as Record<string, unknown>) : {};
+    const rateMul = typeof ov.rateMul === 'number' && Number.isFinite(ov.rateMul) ? Math.max(0.6, Math.min(1.5, Math.round(ov.rateMul * 100) / 100)) : base.rateMul;
+    const pitchMul = typeof ov.pitchMul === 'number' && Number.isFinite(ov.pitchMul) ? Math.max(0.6, Math.min(1.5, Math.round(ov.pitchMul * 100) / 100)) : base.pitchMul;
+    emotionProfiles[k as EmotionKey] = { rateMul, pitchMul };
+  }
   return {
     pitch: String(v.pitch ?? '보통').slice(0, 12),
     speed: String(v.speed ?? (rate >= 1.1 ? '빠름' : rate <= 0.9 ? '느림' : '보통')).slice(0, 12),
@@ -102,6 +124,7 @@ export function normalizeVoiceSettings(input: unknown): VoiceSettings {
     preset: String(v.preset ?? '').slice(0, 40),
     voiceName: String(v.voiceName ?? '').slice(0, 120),
     emotionVoice: v.emotionVoice !== false,
+    emotionProfiles,
   };
 }
 
@@ -460,3 +483,111 @@ export function rowToStory(r: Row): Story {
     updatedAt: String(r.updated_at),
   };
 }
+
+/* ── 9~11단계 행 매퍼 ─────────────────────────────────────── */
+export function rowToStoryProgress(r: Row): StoryProgress {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    storyId: String(r.story_id),
+    characterId: String(r.character_id),
+    worldId: String(r.world_id),
+    conversationId: r.conversation_id ? String(r.conversation_id) : null,
+    currentChapter: Number(r.current_chapter ?? 1),
+    totalChapters: Number(r.total_chapters ?? 3),
+    progress: Number(r.progress ?? 0),
+    chosenBranches: safeJsonParse<StoryProgress['chosenBranches']>(r.chosen_branches, []),
+    status: String(r.status ?? 'active') === 'completed' ? 'completed' : 'active',
+    endingKey: r.ending_key ? (String(r.ending_key) as StoryProgress['endingKey']) : null,
+    startedAt: String(r.started_at),
+    updatedAt: String(r.updated_at),
+    completedAt: r.completed_at ? String(r.completed_at) : null,
+  };
+}
+
+export function rowToStoryEnding(r: Row): StoryEndingRecord {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    storyId: String(r.story_id),
+    characterId: String(r.character_id),
+    worldId: String(r.world_id),
+    endingKey: String(r.ending_key) as StoryEndingType,
+    endingLabel: String(r.ending_label),
+    endingType: String(r.ending_type) as StoryEndingType,
+    endingSummary: String(r.ending_summary ?? ''),
+    chapterPath: safeJsonParse<StoryEndingRecord['chapterPath']>(r.chapter_path, []),
+    achievedAt: String(r.achieved_at),
+  };
+}
+
+export function rowToUsageLog(r: Row): UsageLog {
+  const usd = Number(r.estimated_cost_usd ?? 0);
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    conversationId: r.conversation_id ? String(r.conversation_id) : null,
+    characterId: r.character_id ? String(r.character_id) : null,
+    groupId: r.group_id ? String(r.group_id) : null,
+    kind: String(r.kind ?? 'reply') as UsageLog['kind'],
+    engine: String(r.engine ?? 'local') as UsageLog['engine'],
+    model: r.model ? String(r.model) : null,
+    promptTokens: Number(r.prompt_tokens ?? 0),
+    completionTokens: Number(r.completion_tokens ?? 0),
+    totalTokens: Number(r.total_tokens ?? 0),
+    estimatedCostUsd: usd,
+    estimatedCostKrw: Math.round(usd * KRW_PER_USD),
+    latencyMs: Number(r.latency_ms ?? 0),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function rowToSafetyLog(r: Row, characterName?: string | null): SafetyLog {
+  const key = String(r.category ?? 'dangerous') as SafetyCategory;
+  const meta = SAFETY_CATEGORY_META[key] ?? SAFETY_CATEGORY_META.dangerous;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    characterId: r.character_id ? String(r.character_id) : null,
+    characterName: characterName ?? (r.character_name ? String(r.character_name) : undefined),
+    conversationId: r.conversation_id ? String(r.conversation_id) : null,
+    category: key,
+    categoryLabel: meta.label,
+    severity: String(r.severity ?? 'high'),
+    matchedKeyword: String(r.matched_keyword ?? ''),
+    action: String(r.action ?? 'blocked') as SafetyAction,
+    excerpt: String(r.excerpt ?? ''),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function rowToReport(r: Row): CharacterReport {
+  const reason = String(r.reason ?? 'other');
+  const meta = REPORT_REASONS.find((x) => x.key === reason);
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    characterId: String(r.character_id),
+    characterName: r.character_name ? String(r.character_name) : undefined,
+    reason,
+    reasonLabel: meta?.label ?? '기타',
+    detail: String(r.detail ?? ''),
+    status: String(r.status ?? 'open'),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function rowToBlocked(r: Row): BlockedCharacter {
+  return {
+    userId: String(r.user_id),
+    characterId: String(r.character_id),
+    name: String(r.name ?? ''),
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    color: String(r.color ?? '#7C5CFF'),
+    worldId: String(r.world_id ?? ''),
+    worldName: r.world_name ? String(r.world_name) : null,
+    blockedAt: String(r.created_at),
+  };
+}
+
+export const KRW_PER_USD = 1400;

@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AIMeta, BackupPayload, World, WorldDetailResponse, WorldEvent } from '@ai-roleplay/shared';
+import type {
+  AIEngineKind,
+  AIMeta,
+  BackupPayload,
+  EngineSimulationResponse,
+  EngineStatusResponse,
+  SafetySensitivity,
+  SafetySummaryResponse,
+  UsageResponse,
+  World,
+  WorldDetailResponse,
+  WorldEvent,
+} from '@ai-roleplay/shared';
+import { SAFETY_CATEGORY_META, SAFETY_SENSITIVITY_META } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
+import { getPWAState, promptInstall, refreshPWAState, subscribePWA, type PWAState } from '../pwa';
 import {
   IconCheck,
   IconClock,
@@ -51,6 +65,17 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  /* 10~12단계: AI 엔진/토큰 대시보드 · 안전 점검 · PWA 설치 상태 */
+  const [engineStatus, setEngineStatus] = useState<EngineStatusResponse | null>(null);
+  const [usage, setUsage] = useState<UsageResponse | null>(null);
+  const [safety, setSafety] = useState<SafetySummaryResponse | null>(null);
+  const [dashLoading, setDashLoading] = useState(true);
+  const [simResult, setSimResult] = useState<EngineSimulationResponse | null>(null);
+  const [simBusy, setSimBusy] = useState(false);
+  const [safetyBusy, setSafetyBusy] = useState(false);
+  const [pwa, setPwa] = useState<PWAState>(getPWAState());
+  const [pwaHelp, setPwaHelp] = useState(false);
 
   /* 계정 카드 상태 */
   const [nameDraft, setNameDraft] = useState('');
@@ -134,6 +159,87 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
   const flash = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 2600);
+  };
+
+  const loadDashboard = async () => {
+    try {
+      const [es, us, ss] = await Promise.all([api.engineStatus(), api.usage(), api.safetySummary()]);
+      setEngineStatus(es);
+      setUsage(us);
+      setSafety(ss);
+    } catch {
+      /* 대시보드 조회 실패 시에도 나머지 화면은 동작 */
+    } finally {
+      setDashLoading(false);
+    }
+  };
+
+  /* 더보기 진입 시 대시보드 + PWA 상태 갱신 */
+  useEffect(() => {
+    void loadDashboard();
+    void refreshPWAState();
+    const unsub = subscribePWA(() => setPwa(getPWAState()));
+    const first = window.setTimeout(() => void refreshPWAState(), 900);
+    const second = window.setTimeout(() => void refreshPWAState(), 2500);
+    return () => {
+      unsub();
+      window.clearTimeout(first);
+      window.clearTimeout(second);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const simulateEngine = async (engine: AIEngineKind) => {
+    if (simBusy) return;
+    setSimBusy(true);
+    try {
+      const res = await api.simulateEngine(engine);
+      setSimResult(res);
+      await loadDashboard();
+      flash(res.message);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const patchSafety = async (patch: { filterEnabled?: boolean; sensitivity?: SafetySensitivity }) => {
+    if (safetyBusy) return;
+    setSafetyBusy(true);
+    try {
+      await api.updateSafetySettings(patch);
+      await loadDashboard();
+      if (patch.filterEnabled !== undefined) flash(`안전 필터 ${patch.filterEnabled ? 'ON · 위험 입력을 차단합니다' : 'OFF · 필터를 잠시 껐습니다'}`);
+      else if (patch.sensitivity) flash(`안전 필터 민감도: ${SAFETY_SENSITIVITY_META[patch.sensitivity].label}`);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setSafetyBusy(false);
+    }
+  };
+
+  const unblock = async (id: string, name: string) => {
+    try {
+      await api.unblockCharacter(id);
+      await loadDashboard();
+      flash(`차단을 해제했어요: ${name}`);
+    } catch (e) {
+      flash((e as Error).message);
+    }
+  };
+
+  const installPWA = async () => {
+    const outcome = await promptInstall();
+    if (outcome === 'accepted') {
+      flash('📱 홈 화면에 ZETA 앱을 설치했어요');
+      void refreshPWAState();
+    } else if (outcome === 'dismissed') {
+      flash('앱 설치를 취소했어요. 언제든 다시 설치할 수 있어요.');
+    } else {
+      setPwaHelp(true);
+      flash('브라우저 메뉴에서 "앱 설치" 또는 "홈 화면에 추가"를 선택하세요');
+    }
   };
 
   useEffect(() => {
@@ -710,34 +816,320 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
         )}
       </div>
 
+      {/* ── 10단계: AI 엔진 & 토큰 대시보드 ── */}
       <div className="card" style={{ marginTop: 12 }} data-testid="engine-card">
-        <div className={cx('engine-info', aiMeta?.externalConnected && 'external')}>
-          <div className="ei-icon">⚡</div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <h4>AI 엔진 상태 — {aiMeta?.engineLabel ?? '확인 중'}</h4>
-            <p>{aiMeta?.notice ?? '서버 상태를 확인하고 있어요.'}</p>
-            {aiMeta?.model && (
-              <p>
-                사용 모델: <b style={{ color: 'var(--text-2)' }}>{aiMeta.model}</b>
+        <div className="section-head" style={{ margin: '0 0 10px' }}>
+          <h2 className="section-title">⚡ AI 엔진 &amp; 토큰 대시보드</h2>
+          <button className="section-link" onClick={() => void loadDashboard()} data-testid="dashboard-refresh">
+            <IconRefresh size={12} style={{ verticalAlign: -1 }} /> 새로고침
+          </button>
+        </div>
+        <div data-testid="engine-dashboard">
+          <div className={cx('engine-info', engineStatus?.apiKeyConfigured ? 'external' : undefined)}>
+            <div className="ei-icon">⚡</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <h4 data-testid="active-engine-label">
+                현재 엔진 — {engineStatus?.activeEngineLabel ?? aiMeta?.engineLabel ?? '확인 중'}
+              </h4>
+              <p>{engineStatus?.engine?.notice ?? aiMeta?.notice ?? '서버 상태를 확인하고 있어요.'}</p>
+              {engineStatus?.model && (
+                <p>
+                  사용 모델: <b style={{ color: 'var(--text-2)' }}>{engineStatus.model}</b>
+                </p>
+              )}
+              <p style={{ marginTop: 6 }} data-testid="provider-setting">
+                서버 설정: <code>AI_PROVIDER</code> = <b>{engineStatus?.providerSetting ?? '-'}</b> · API 키 설정 여부:{' '}
+                <b data-testid="api-key-configured">{engineStatus?.apiKeyConfigured ? '설정됨' : '미설정'}</b>
               </p>
-            )}
-            <ul className="limit-list">
-              {(aiMeta?.limits ?? []).map((l, i) => (
-                <li key={i}>{l}</li>
+            </div>
+          </div>
+
+          {/* .env 키 설정 상태는 boolean 만 표시 — 실제 값은 절대 응답·화면에 나오지 않는다 */}
+          <div className="env-key-chips" data-testid="env-key-status">
+            {Object.entries(engineStatus?.envKeys ?? {}).map(([k, v]) => (
+              <span key={k} className={cx('env-key-chip', v && 'on')} data-testid={`env-key-${k}`} data-set={v ? '1' : '0'}>
+                {v ? '✅' : '⛔'} {k} {v ? '설정됨' : '미설정'}
+              </span>
+            ))}
+          </div>
+
+          <div className="provider-grid" data-testid="provider-grid">
+            {(engineStatus?.providers ?? []).map((p) => (
+              <div key={p.id} className={cx('provider-chip', p.active && 'active', p.external && !p.keyConfigured && 'off')} data-testid={`provider-${p.id}`}>
+                <div className="pc-head">
+                  <b>{p.label}</b>
+                  {p.active && <span className="badge badge-new">사용 중</span>}
+                  {p.external && (
+                    <span className={cx('badge', p.keyConfigured ? 'badge-accent' : 'badge-soft')}>{p.keyConfigured ? '키 설정됨' : '키 미설정'}</span>
+                  )}
+                </div>
+                <div className="pc-note">{p.note}</div>
+                {p.external && (
+                  <div className="pc-meta">
+                    모델 {p.model} · {p.keyEnv}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="usage-summary" data-testid="usage-summary">
+            <div className="usage-stat">
+              <b data-testid="usage-today-turns">{usage?.today.turns ?? 0}</b>
+              <span>오늘 턴</span>
+            </div>
+            <div className="usage-stat">
+              <b data-testid="usage-today-tokens">{(usage?.today.totalTokens ?? 0).toLocaleString()}</b>
+              <span>오늘 토큰</span>
+            </div>
+            <div className="usage-stat">
+              <b data-testid="usage-total-tokens">{(usage?.totals.totalTokens ?? 0).toLocaleString()}</b>
+              <span>누적 토큰 · {usage?.totals.turns ?? 0}턴</span>
+            </div>
+            <div className="usage-stat">
+              <b data-testid="usage-total-cost">{(usage?.totals.estimatedCostKrw ?? 0).toLocaleString()}원</b>
+              <span>누적 추정 비용 (${(usage?.totals.estimatedCostUsd ?? 0).toFixed(4)})</span>
+            </div>
+          </div>
+
+          {usage && (
+            <div className="usage-bars" data-testid="usage-daily">
+              {usage.daily.map((d) => {
+                const max = Math.max(1, ...usage.daily.map((x) => x.totalTokens));
+                return (
+                  <div key={d.date} className="usage-bar-col" title={`${d.date} · ${d.turns}턴 · ${d.totalTokens}토큰`}>
+                    <div className="usage-bar-track">
+                      <div className="usage-bar-fill" style={{ height: `${Math.max(4, Math.round((d.totalTokens / max) * 100))}%` }} />
+                    </div>
+                    <span>{d.date.slice(8)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="sim-section" data-testid="engine-simulation">
+            <div className="sim-title">🔄 로컬 엔진 ↔ 외부 LLM 전환 시뮬레이션</div>
+            <div className="sim-btns" role="group" aria-label="전환 시뮬레이션">
+              {(
+                [
+                  ['local', '로컬 엔진'],
+                  ['openai', 'OpenAI'],
+                  ['anthropic', 'Anthropic'],
+                  ['gemini', 'Gemini'],
+                ] as [AIEngineKind, string][]
+              ).map(([id, label]) => (
+                <button key={id} className="seg-btn" onClick={() => void simulateEngine(id)} disabled={simBusy} data-testid={`sim-engine-${id}`}>
+                  {label}
+                </button>
               ))}
-            </ul>
-            <p style={{ marginTop: 9 }}>
-              🔐 외부 AI API 키는 서버의 <code>.env</code> 에만 저장되며 브라우저(프론트엔드)에는 절대 노출되지 않습니다. 프론트는
-              서버의 <code>/api/meta</code> 로 연결 상태만 확인합니다.
+            </div>
+            {simResult && (
+              <div className="sim-result" data-testid="sim-result" data-applied={simResult.applied ? '1' : '0'}>
+                <div className="sim-msg">{simResult.message}</div>
+                <div className="sim-compare">
+                  {simResult.comparison.map((c) => (
+                    <div key={c.engine} className={cx('sim-row', c.engine === simResult.activeEngine && 'active')}>
+                      <b>{c.label}</b>
+                      <span>{c.engine === 'local' ? '무료 (0원)' : `턴당 약 $${c.estimatedCostPerTurnUsd.toFixed(4)} (${Math.round(c.estimatedCostPerTurnUsd * 1400)}원 추정)`}</span>
+                      <small>{c.speedNote} · {c.qualityNote}</small>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <p className="field-hint" style={{ marginTop: 8 }}>
+              {engineStatus?.simulation?.configHint ?? '외부 LLM은 서버 .env 에 키를 설정해야 활성화됩니다.'} 키가 없을 때는 안전하게 로컬 메모리 엔진을 유지합니다.
             </p>
           </div>
+
+          <div className="usage-logs-head">
+            <b>턴별 사용량 로그</b>
+            <span className="badge badge-soft" data-testid="usage-log-count">{usage?.logs.length ?? 0}건</span>
+          </div>
+          <div className="usage-logs" data-testid="usage-logs">
+            {usage && usage.logs.length === 0 && <p className="field-hint">아직 기록된 사용량이 없어요. 대화나 스토리 분기를 진행하면 여기에 기록됩니다.</p>}
+            {(usage?.logs ?? []).slice(0, 12).map((l) => (
+              <div key={l.id} className="usage-log-row" data-testid="usage-log-row" data-engine={l.engine} data-kind={l.kind}>
+                <span className="ul-kind">{{
+                  reply: '응답',
+                  regenerate: '재생성',
+                  summary: '요약',
+                  proactive: '선제 연락',
+                  draft: '초안',
+                  group_reply: '단체',
+                  story_choice: '스토리',
+                }[l.kind] ?? l.kind}</span>
+                <span className={cx('ul-engine', l.engine === 'local' ? 'local' : 'external')}>{l.engine === 'local' ? '로컬' : l.engine}</span>
+                <span className="ul-tokens">{l.totalTokens.toLocaleString()} tok</span>
+                <span className="ul-cost">{l.estimatedCostKrw > 0 ? `${l.estimatedCostKrw}원` : '무료'}</span>
+                <span className="ul-time">{relativeTime(l.createdAt)}</span>
+              </div>
+            ))}
+          </div>
+          <p className="field-hint" style={{ marginTop: 8 }}>
+            🔐 {engineStatus?.keyPolicy ?? '외부 AI API 키는 서버 .env 에만 저장되며 프론트엔드에는 절대 노출되지 않습니다.'} {usage?.pricingNotice ?? ''}
+          </p>
         </div>
       </div>
 
+      {/* ── 11단계: 안전 · 신고 · 차단 점검 (내 계정 기준) ── */}
+      <div className="card" style={{ marginTop: 12 }} data-testid="safety-card">
+        <div className="section-head" style={{ margin: '0 0 10px' }}>
+          <h2 className="section-title">🛡️ 안전 · 신고 · 차단 점검</h2>
+          <span className="badge badge-soft">내 계정 기준 요약</span>
+        </div>
+        <div data-testid="safety-panel">
+          <div className="safety-toggle-row">
+            <div>
+              <b>콘텐츠 안전 필터</b>
+              <div className="field-hint">위험·자해·폭력·불법 입력을 감지하면 역할극을 멈추고 안전 안내를 보여줍니다.</div>
+            </div>
+            <button
+              className={cx('safety-toggle', safety?.settings.filterEnabled && 'on')}
+              onClick={() => void patchSafety({ filterEnabled: !(safety?.settings.filterEnabled ?? true) })}
+              disabled={safetyBusy || dashLoading}
+              data-testid="safety-filter-toggle"
+              aria-pressed={!!safety?.settings.filterEnabled}
+            >
+              {safety?.settings.filterEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          <div className="sensitivity-row" role="group" aria-label="안전 필터 민감도">
+            {(Object.keys(SAFETY_SENSITIVITY_META) as SafetySensitivity[]).map((k) => (
+              <button
+                key={k}
+                className={cx('seg-btn', safety?.settings.sensitivity === k && 'active')}
+                onClick={() => void patchSafety({ sensitivity: k })}
+                disabled={safetyBusy || dashLoading}
+                data-testid={`safety-sens-${k}`}
+                title={SAFETY_SENSITIVITY_META[k].description}
+              >
+                {SAFETY_SENSITIVITY_META[k].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="safety-stats" data-testid="safety-stats">
+            <div className="usage-stat">
+              <b data-testid="safety-stat-reports">{safety?.reports.total ?? 0}</b>
+              <span>내 신고</span>
+            </div>
+            <div className="usage-stat">
+              <b data-testid="safety-stat-blocked">{safety?.blocked.total ?? 0}</b>
+              <span>차단한 캐릭터</span>
+            </div>
+            <div className="usage-stat">
+              <b data-testid="safety-stat-logs">{safety?.filterLogs.total ?? 0}</b>
+              <span>필터 작동 로그</span>
+            </div>
+          </div>
+
+          <div className="safety-subhead">필터 작동 로그</div>
+          <div className="safety-list" data-testid="safety-logs">
+            {safety && safety.filterLogs.recent.length === 0 && (
+              <p className="field-hint">아직 필터가 차단한 입력이 없어요.</p>
+            )}
+            {(safety?.filterLogs.recent ?? []).map((l) => (
+              <div key={l.id} className="safety-log-row" data-testid="safety-log-row" data-category={l.category}>
+                <span className="sl-cat" style={{ color: '#fda4af' }}>
+                  {SAFETY_CATEGORY_META[l.category]?.emoji ?? '⚠️'} {l.categoryLabel}
+                </span>
+                <span className="badge badge-danger">{l.action === 'blocked' ? '차단' : l.action}</span>
+                <span className="sl-kw">키워드: {l.matchedKeyword}</span>
+                <span className="sl-excerpt">{l.excerpt}</span>
+                <span className="ul-time">{relativeTime(l.createdAt)}</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="safety-subhead">내 신고 내역</div>
+          <div className="safety-list" data-testid="my-reports">
+            {safety && safety.reports.items.length === 0 && (
+              <p className="field-hint">접수한 신고가 없어요. 캐릭터 상세 화면에서 🚩 신고할 수 있습니다.</p>
+            )}
+            {(safety?.reports.items ?? []).map((r) => (
+              <div key={r.id} className="safety-log-row" data-testid="report-row">
+                <span className="sl-cat">🚩 {r.characterName ?? r.characterId}</span>
+                <span className="badge badge-soft">{r.reasonLabel}</span>
+                {r.detail && <span className="sl-excerpt">{r.detail}</span>}
+                <span className="ul-time">{relativeTime(r.createdAt)}</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="safety-subhead">차단한 캐릭터</div>
+          <div className="safety-list" data-testid="blocked-list">
+            {safety && safety.blocked.items.length === 0 && (
+              <p className="field-hint">차단한 캐릭터가 없어요. 캐릭터 상세 화면에서 🚫 차단할 수 있습니다.</p>
+            )}
+            {(safety?.blocked.items ?? []).map((b) => (
+              <div key={b.characterId} className="blocked-row" data-testid={`blocked-row-${b.characterId}`}>
+                <span className="blocked-name">
+                  🚫 <b>{b.name}</b> <small>{b.worldName ?? ''} · {relativeTime(b.blockedAt)} 차단</small>
+                </span>
+                <button className="btn btn-secondary btn-sm" onClick={() => void unblock(b.characterId, b.name)} data-testid={`unblock-${b.characterId}`}>
+                  차단 해제
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {safety && safety.settingsHistory.length > 0 && (
+            <>
+              <div className="safety-subhead">필터 설정 변경 기록</div>
+              <div className="safety-history" data-testid="safety-history">
+                {safety.settingsHistory.slice(0, 6).map((h) => (
+                  <div key={h.id} className="safety-history-row">
+                    <span>필터 {h.filterEnabled ? 'ON' : 'OFF'} · 민감도 {SAFETY_SENSITIVITY_META[h.sensitivity]?.label ?? h.sensitivity}</span>
+                    <span className="ul-time">{relativeTime(h.changedAt)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* ── 12단계: PWA 홈 화면 앱 설치 안내 카드 ── */}
+      <div className="card pwa-card" style={{ marginTop: 12 }} data-testid="pwa-install-card">
+        <div className="section-head" style={{ margin: '0 0 10px' }}>
+          <h2 className="section-title">📱 홈 화면 앱 설치 (PWA)</h2>
+          <span className={cx('badge', pwa.swRegistered ? 'badge-new' : 'badge-soft')} data-testid="pwa-sw-badge">
+            {pwa.swRegistered ? '서비스 워커 등록됨' : '서비스 워커 대기'}
+          </span>
+        </div>
+        <div className="pwa-status" data-testid="pwa-status">
+          <span>⚡ 오프라인 앱 셸 캐시 {pwa.swRegistered ? '준비됨' : '준비 중'}</span>
+          <span>📄 manifest <code>{pwa.manifestHref ?? '/manifest.webmanifest'}</code></span>
+          <span>🖼️ 아이콘 192×192 · 512×512 PNG</span>
+          <span>{pwa.standalone ? '📲 앱(standalone)으로 실행 중' : '🌐 브라우저에서 실행 중'}</span>
+        </div>
+        <div className="pwa-actions">
+          <button className="btn btn-primary" onClick={() => void installPWA()} data-testid="pwa-install-btn" disabled={pwa.standalone}>
+            {pwa.standalone ? '이미 앱으로 실행 중' : pwa.promptAvailable ? '📲 홈 화면에 앱 설치' : '📲 홈 화면에 추가하는 방법'}
+          </button>
+          <button className="btn btn-ghost btn-sm" onClick={() => { setPwaHelp((v) => !v); void refreshPWAState(); }} data-testid="pwa-help-toggle">
+            {pwaHelp ? '안내 닫기' : '설치 안내 보기'}
+          </button>
+        </div>
+        {(pwaHelp || !pwa.promptAvailable) && (
+          <ol className="pwa-steps" data-testid="pwa-steps">
+            <li>
+              <b>Android Chrome</b>: 주소창 오른쪽 ⋮ 메뉴 → <b>앱 설치</b> 또는 <b>홈 화면에 추가</b>
+            </li>
+            <li>
+              <b>iPhone Safari</b>: 공유 버튼 → <b>홈 화면에 추가</b>
+            </li>
+            <li>설치하면 주소창 없이 전체 화면 앱처럼 열리고, 앱 셸이 오프라인 캐시됩니다. 대화·기억은 서버 SQLite에 저장됩니다.</li>
+          </ol>
+        )}
+      </div>
+
       <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--faint)', marginTop: 22, lineHeight: 1.7 }}>
-        ZETA v0.3.0 · 7단계 독립 관계·비밀 게이트 + 8단계 혼합형 시간·자율 사건·단체 대화
+        ZETA v0.4.0 · 9단계 스토리 분기·멀티 엔딩·감정 음성 + 10단계 엔진/토큰 대시보드 + 11단계 안전·신고·차단 + 12단계 PWA·배포 패키지
         <br />
-        아키텍처 문서: docs/ARCHITECTURE.md · 데이터: server/data/roleplay.db (SQLite)
+        아키텍처 문서: docs/ARCHITECTURE.md · 배포: docs/DEPLOYMENT.md · 데이터: server/data/roleplay.db (SQLite)
       </div>
 
       {toast && <div className="toast">{toast}</div>}

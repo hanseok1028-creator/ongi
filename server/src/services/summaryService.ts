@@ -20,6 +20,7 @@ import { insertMemory, insertSummary, listMemories, listSummariesByConversation 
 import { isDuplicateCandidate } from '../ai/memory.js';
 import { extractKeywords } from '../ai/text.js';
 import { getProvider } from '../ai/provider.js';
+import { logUsage } from './usage.js';
 import { nowIso } from '../util.js';
 
 export async function summarizeConversation(
@@ -44,11 +45,27 @@ export async function summarizeConversation(
 
   const previous = listSummariesByConversation(conv.id, userId);
   const provider = getProvider();
+  const summaryStartMs = Date.now();
   const result = await provider.summarizeConversation({
     character,
     messages: slice,
     previousSummary: previous[0]?.content ?? null,
   });
+  try {
+    logUsage({
+      userId,
+      conversationId: conv.id,
+      characterId: character.id,
+      kind: 'summary',
+      engine: result.engine,
+      model: provider.model,
+      promptText: slice.map((m) => `${m.role}: ${m.content}`).join(' ').slice(0, 6000),
+      completionText: `${result.content} ${JSON.stringify(result.highlights)}`,
+      latencyMs: Date.now() - summaryStartMs,
+    });
+  } catch (err) {
+    console.warn('[usage] 요약 사용량 로그 기록 실패:', (err as Error).message);
+  }
 
   const ts = nowIso();
   const mutable = [...listMemories(character.id, userId)];

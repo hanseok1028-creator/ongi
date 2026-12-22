@@ -488,3 +488,52 @@ ai-roleplay/
 ### 13.5 검증 스크립트
 - `scripts/test_stage78.mjs` — 68개 API 검증 항목(관계 동적 갱신/직접 편집/시드 보호, 비밀 차단/공개 조건/shared_with/로그, 사용자별 시계/일정 변화, 자율 사건·부재 요약, 단체 대화 독립 기억 참조/비밀 미유출, A/B 격리, 백업 범위).
 - `scripts/verify_stage78.py` — Playwright 390×844 다크모드: 관계 칩·비밀 공개 칩 → 더보기 관계 그래프/직접 편집/Secret Gate → +하루 시뮬레이션/부재 배너 → 단체 대화 2턴(비밀 미유출), 콘솔·페이지 에러 0, 스크린샷 `12-relations-secrets.png` · `13-offline-events.png` · `14-group-chat.png`.
+
+---
+
+## 14. 9~12단계 구현 메모 (2026-12-22 · 스키마 v5)
+
+### 14.1 스키마 v5 추가분 (기존 DB 비파괴 자동 마이그레이션)
+- `story_progress` — `(user_id, story_id)` 유니크. `current_chapter, total_chapters, progress, chosen_branches(JSON), status(active|completed), ending_key, conversation_id, started_at, updated_at, completed_at`. **진행도·선택 분기는 계정별 분리**된다.
+- `story_endings` — `(user_id, story_id, ending_key)` 유니크. 달성한 엔딩 기록(`ending_label, ending_type, ending_summary, chapter_path(JSON), achieved_at`) → 멀티 엔딩 컬렉션.
+- `usage_logs` — 턴별 토큰/추정 비용 로그(`user_id, conversation_id, character_id, group_id, kind, engine, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, latency_ms, created_at`).
+- `engine_preferences` — 사용자별 전환 시뮬레이션 선택 기록(`user_id PK, preferred_engine, updated_at`).
+- `safety_logs` · `safety_settings` · `safety_setting_history` — 안전 필터 차단 로그(카테고리·민감도·매칭 키워드·발췌)와 사용자별 필터 ON/OFF·민감도(low/medium/high) 설정 및 변경 이력.
+- `reports` — 캐릭터 신고(`user_id, character_id, reason, detail, status, created_at`).
+- `blocked_characters` — 사용자별 차단 목록(`user_id + character_id PK`).
+- 기존 v4 DB 사본(.tmp-test/zeta-s78-final.db)으로 v5 자동 마이그레이션 검증: `schema_meta.version=5`, 기존 worlds/characters/memories/conversations/stories/relations 보존, 새 9개 테이블 생성.
+
+### 14.2 9단계 — 스토리 분기·멀티 엔딩 · 감정 음성/표정
+- `services/story.ts`: `buildChapterChoices()` 가 각 장면(챕터)마다 분기 선택지 3개(마지막 장 4개, `bold` 포함)를 결정적으로 생성한다. 각 선택지는 `emotionDelta`(실제 `emotion_states` 반영) · `relationDelta`(같은 세계관 다른 캐릭터와의 관계에 `applyRelationDelta` + `relation_events`, source=`story`) · `responseText`(캐릭터 응답 메시지) · 사건 기억(`memories`)을 만든다.
+- 엔딩 판정 `evaluateEnding()`: **트루**(거리 두기 0회 + 신뢰≥40 + 호감≥34 + 진심 분기≥2) / **해피**(호감≥28 또는 기쁨≥26·설렘≥10) / **우정**(신뢰≥30) / **배드**(거리 두기≥2 또는 위 조건 미달) 4종. `다시 도전`은 진행도만 초기화하고 `story_endings` 기록은 유지한다.
+- API: `GET /api/characters/:id/story`, `GET /api/story/endings`, `POST /api/conversations/:id/story/choose`, `POST /api/conversations/:id/story/restart`. 대화 상세(`GET /api/conversations/:id`)는 `mode=story`일 때 `story`(현재 챕터·진행률·목표 힌트·분기 선택지·엔딩 컬렉션)를 함께 반환한다.
+- UI(`ChatView`): 스토리 모드 상단 `story-panel` — 스토리 제목, `N장 / M장` 배지, **진행률 바(%)**, `🎯 목표 힌트`, 분기 선택지 가로 스크롤 카드, 완료 시 엔딩 요약·컬렉션·`다시 도전`. 엔딩 달성 시 **엔딩 기록 카드 시트**(달성 경로 3단계·4종 컬렉션·다시 도전).
+- 감정 연동: 공용 `EMOTION_VOICE_PROFILES`(18종 rateMul/pitchMul) + `resolveEmotionVoice(voiceSettings, emotion)` → `voiceMeta.speed/pitch`로 저장되어 기기 Web Speech `SpeechSynthesisUtterance.rate/pitch`에 실제 반영. `voice_settings.emotionProfiles` 로 사용자 캐릭터별 덮어쓰기 가능. `StageState`에 `dominantEmotion*`/`emotionLabel` 추가 → 채팅 헤더 아바타 테두리(emotion ring)·배지·표정 라벨, 메시지별 아바타 테두리·감정 배지, 음성 칩(감정·속도·피치)에 표시.
+
+### 14.3 10단계 — 엔진/토큰 대시보드
+- `services/usage.ts`: `logUsage()`가 응답·재생성·요약·선제 연락·초안·단체 대화 턴마다 `usage_logs`에 기록(외부 LLM은 응답의 실제 usage 우선, 로컬은 글자 수 기반 어림 토큰·비용 0원). `getUsageSummary(userId)`는 본인 범위의 totals/today/byEngine/byKind/14일 daily/최근 로그를 반환한다.
+- `getEngineStatus(userId)`는 `activeEngine`, `providers` 4종(local/OpenAI/Anthropic/Gemini: active·keyConfigured boolean·selectedByEnv·model·비용 추정), `envKeys`(`AI_API_KEY`, `AI_PROVIDER`, `AI_MODEL`, 공급자 전용 키 — 모두 boolean), `preference`, `simulation.configHint`, `keyPolicy`만 노출한다. **키 값은 어떤 필드에도 포함하지 않는다** (별도 테스트 서버에서 실제 비밀 키를 주입해 응답 원문 미포함 검증).
+- `simulateEngine(userId, engine)`: 전환 시뮬레이션 — 키 미설정 시 `applied=false, fallbackToLocal=true`, 로컬 유지 안내 + 4종 비교표 반환. 선택은 사용자별 `engine_preferences`에 기록.
+- UI(`MoreView`): AI 엔진 & 토큰 대시보드 카드 — 활성 엔진·키 boolean 칩·공급자 카드·오늘/누적 턴·토큰·원화 추정 비용·14일 막대·전환 시뮬레이션 결과·턴별 로그.
+
+### 14.4 11단계 — 안전·신고·차단
+- `services/safety.ts`: 규칙 기반 `checkSafety(text, settings)`. 카테고리 `self_harm / violence / illegal / dangerous`, 등급 `low/medium/high` 규칙을 민감도 설정에 따라 적용(기본 medium). 차단 시 `safety_logs` 기록 + `buildSafetyBlockNotice()`가 안전 안내(도움 연락처 포함)를 반환한다.
+- `chat.ts sendMessage()`/`groups.ts sendGroupMessage()`는 필터 차단 시 역할극 생성·감정/관계/기억 처리·AI 호출(사용량 로그)을 모두 건너뛰고 `safety` 안내를 반환한다(`reply.engine='safety-filter'`, 단체 대화는 system 메시지).
+- 신고·차단: `POST /api/characters/:id/report`(사유 6종), `GET /api/reports`, `POST/DELETE /api/characters/:id/block`, `GET /api/blocked-characters`. `GET /api/characters` 목록·세계관 상세 캐릭터·상세 조회에서 차단한 캐릭터를 사용자별로 즉시 제외/404(`CHARACTER_BLOCKED`).
+- 안전 설정·요약: `GET/PATCH /api/safety/settings`(변경 이력), `GET /api/safety/summary`(내 계정 기준 신고·차단·필터 로그/카테고리 집계·설정 이력), `GET /api/safety/logs`.
+- UI: 캐릭터 상세의 `🚩 신고`/`🚫 차단` 모달, `더보기`의 안전 점검 카드(필터 토글·민감도·통계·로그·신고 내역·차단 목록/해제·설정 이력).
+
+### 14.5 12단계 — PWA · 배포
+- `web/public/manifest.webmanifest`, `web/public/sw.js`(앱 셸 precache + navigation network-first fallback + 정적 자산 stale-while-revalidate, `/api`·`/uploads` 제외), `web/public/icons/icon-192.png`·`icon-512.png`·`apple-touch-icon.png`, `web/index.html` 메타 태그, `web/src/pwa.ts`(prod에서 SW 등록·beforeinstallprompt 캡처·상태 구독).
+- `MoreView`의 PWA 설치 카드(서비스 워커/manifest/아이콘 상태·설치 버튼·Android/iOS 안내).
+- `Dockerfile` 멀티스테이지(build: npm ci + npm run build → runtime: npm ci --omit=dev + dist만 복사, `USER node`, `/data` 볼륨, HEALTHCHECK), `.dockerignore`, `.env.example`, `docs/DEPLOYMENT.md`. Docker 데몬이 없는 환경이므로 동일한 runtime 스테이지 디렉터리를 만들어 `server/dist/index.js` 기동·`/api/health`·`/`·manifest/SW/아이콘 200을 검증했다.
+
+### 14.6 정직한 한계 (9~12단계)
+- 위 기능은 모두 **로컬 메모리 엔진 + 로컬 SQLite**로 end-to-end 검증되었다. 스토리 분기 서사·선택지 효과·엔딩 판정·안전 필터는 결정적 규칙/템플릿 기반이며, 외부 LLM 연결 시에도 같은 규칙 안전망이 유지된다(외부 LLM 실제 호출 품질은 키가 없어 미검증).
+- 안전 필터는 키워드·정규식 기반 기본 필터로, 우회 표현·맥락적 위험(은유 등)은 놓칠 수 있다. 운영 단계에서는 `checkSafety()`를 외부 모더레이션 API로 교체·보강하는 것이 좋다.
+- 사용량 비용은 공개 단가 기준 **추정치**(1M 토큰당 USD·환율 1,400원 가정)이며 실제 청구액과 다를 수 있다.
+- Docker 이미지 빌드·클라우드(Render/Fly.io/Railway) 실배포는 이 환경에 Docker 데몬/계정이 없어 실행하지 못했고, Dockerfile·문서와 로컬 runtime 스테이지 레이아웃 검증까지 마쳤다.
+
+### 14.7 검증 스크립트
+- `scripts/test_stage912.mjs` — 73개 API 검증 항목(스토리 분기·4종 엔딩 경로·재도전·컬렉션·A/B 격리, 감정 음성 프로필/StageState, 사용량 로그/합계/격리, 엔진 상태 boolean/키 비노출(비밀 키 주입 별도 서버 포함)/전환 시뮬레이션, 안전 필터 카테고리/민감도/토글/이력/단체 대화, 신고/차단/해제/안전 요약, 백업 범위, PWA 정적 자산).
+- `scripts/verify_stage912.py` — Playwright 390×844 다크모드: 스토리 1~3장 진행·분기·트루 엔딩 카드·재도전 → 감정 링/배지/음성 메타 → 일반 대화 1턴 → 안전 필터 안내 카드 → 엔진/토큰 대시보드·전환 시뮬레이션 → 신고·차단(홈 숨김)·안전 점검·해제 → PWA manifest/SW 등록·설치 카드, 콘솔·페이지 에러 0, 스크린샷 `15-story-branch-ending.png` · `16-engine-usage-dashboard.png` · `17-safety-pwa-more.png`.

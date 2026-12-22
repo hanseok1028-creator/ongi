@@ -69,6 +69,8 @@ export interface ReplyResult {
   engine: AIEngineKind;
   /** 외부 LLM이 새로 추출을 제안한 기억 (로컬 규칙 추출과 합쳐 저장) */
   extraMemories?: { type: string; content: string; importance?: number; keywords?: string[] }[];
+  /** 10단계: 외부 LLM 이 반환한 실제 토큰 사용량(있으면 사용량 로그에 우선 반영) */
+  usage?: { promptTokens?: number; completionTokens?: number };
 }
 
 export interface SummaryContext {

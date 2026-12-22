@@ -1,6 +1,20 @@
 import type {
+  AIEngineKind,
   AIMeta,
   AuthMeResponse,
+  BlockCharacterResponse,
+  BlockedListResponse,
+  EngineSimulationResponse,
+  EngineStatusResponse,
+  ReportCreateResponse,
+  ReportsListResponse,
+  SafetySettingsPatch,
+  SafetySettingsResponse,
+  SafetySummaryResponse,
+  StoryChooseResponse,
+  StoryEndingsResponse,
+  StoryStateView,
+  UsageResponse,
   AuthResponse,
   AutonomousSimulateResponse,
   BackupRestoreResponse,
@@ -444,6 +458,47 @@ export const api = {
     request<{ stories: Story[] }>(`/stories${qs(params)}`),
   updateStory: (id: string, body: Record<string, unknown>) =>
     request<Story>(`/stories/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  /* 9단계: 스토리 분기 · 엔딩 */
+  characterStory: (characterId: string, params: { conversationId?: string; storyId?: string } = {}) =>
+    request<StoryStateView>(`/characters/${encodeURIComponent(characterId)}/story${qs(params)}`),
+  storyEndings: (params: { characterId?: string; storyId?: string } = {}) =>
+    request<StoryEndingsResponse>(`/story/endings${qs(params)}`),
+  chooseStory: (conversationId: string, choiceId: string) =>
+    request<StoryChooseResponse>(`/conversations/${encodeURIComponent(conversationId)}/story/choose`, {
+      method: 'POST',
+      body: JSON.stringify({ choiceId }),
+    }),
+  restartStory: (conversationId: string) =>
+    request<StoryStateView>(`/conversations/${encodeURIComponent(conversationId)}/story/restart`, {
+      method: 'POST',
+    }),
+
+  /* 10단계: AI 엔진 · 토큰/비용 대시보드 */
+  engineStatus: () => request<EngineStatusResponse>('/system/engine-status'),
+  usage: () => request<UsageResponse>('/system/usage'),
+  simulateEngine: (engine: AIEngineKind) =>
+    request<EngineSimulationResponse>('/system/engine-simulation', {
+      method: 'POST',
+      body: JSON.stringify({ engine }),
+    }),
+
+  /* 11단계: 안전 필터 · 신고 · 차단 */
+  safetySettings: () => request<SafetySettingsResponse>('/safety/settings'),
+  updateSafetySettings: (patch: SafetySettingsPatch) =>
+    request<SafetySettingsResponse>('/safety/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
+  safetySummary: () => request<SafetySummaryResponse>('/safety/summary'),
+  reportCharacter: (characterId: string, body: { reason?: string; detail?: string }) =>
+    request<ReportCreateResponse>(`/characters/${encodeURIComponent(characterId)}/report`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reports: () => request<ReportsListResponse>('/reports'),
+  blockCharacter: (characterId: string) =>
+    request<BlockCharacterResponse>(`/characters/${encodeURIComponent(characterId)}/block`, { method: 'POST' }),
+  unblockCharacter: (characterId: string) =>
+    request<BlockCharacterResponse>(`/characters/${encodeURIComponent(characterId)}/block`, { method: 'DELETE' }),
+  blockedCharacters: () => request<BlockedListResponse>('/blocked-characters'),
 
   /* backup (토큰 포함 다운로드) */
   downloadBackup: async (): Promise<Blob> => {

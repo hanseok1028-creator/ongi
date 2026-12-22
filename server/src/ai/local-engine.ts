@@ -1,6 +1,8 @@
 import {
   EMOTION_META,
+  EMOTION_VOICE_PROFILES,
   WORLD_PRESETS,
+  resolveEmotionVoice,
   type CharacterDraft,
   type Character,
   type ChatMode,
@@ -433,15 +435,19 @@ const PROACTIVE_TEMPLATES: Record<Archetype, Record<'morning' | 'afternoon' | 'e
 
 function voiceFromCharacter(character: Character, emotion: EmotionKey, text: string): VoiceMeta {
   const vs = character.voiceSettings || { pitch: '보통', speed: '보통', timbre: '' };
-  const speed = /느림|천천|차분/.test(vs.speed) ? 0.85 : /빠름|활발|경쾌/.test(vs.speed) ? 1.15 : 1.0;
-  const pitch = /높|밝/.test(vs.pitch) ? 1.1 : /낮|중저/.test(vs.pitch) ? 0.9 : 1.0;
+  /* 9단계: voice_settings 의 감정별 음성 프로필(피치/속도 배율)을 실제 Web Speech 파라미터에 반영 */
+  const resolved = resolveEmotionVoice(vs, emotion);
+  const profile = EMOTION_VOICE_PROFILES[emotion] ?? EMOTION_VOICE_PROFILES.joy;
   return {
-    tone: `${moodLabelFromEmotion(emotion)} 톤 · ${vs.timbre || '맑은 mid'}`,
+    tone: `${resolved.applied ? profile.tone : moodLabelFromEmotion(emotion)} 톤 · ${vs.timbre || '맑은 mid'}`,
     emotion,
-    speed,
-    pitch,
+    speed: resolved.rate,
+    pitch: resolved.pitch,
     durationSec: Math.max(1, Math.round(text.replace(/\s/g, '').length / 5.5)),
     speakText: text,
+    emotionLabel: profile.label,
+    emotionVoiceApplied: resolved.applied,
+    profileLabel: resolved.profileLabel,
   };
 }
 

@@ -1,9 +1,11 @@
 import {
   AUTO_SUMMARY_EVERY_MESSAGES,
   CHAT_MODES,
+  EMOTION_VOICE_PROFILES,
   FORMALITY_MODES,
   MEMORY_TYPE_META,
   REPLY_LENGTHS,
+  resolveEmotionVoice,
   type BranchResponse,
   type Character,
   type ChatMode,
@@ -68,6 +70,9 @@ import { PROACTIVE_OFFLINE_EVENTS } from './offlineEvents.js';
 import { evaluateSecretReveals, isSecretMemory, secretRevealedToPlayer } from './secrets.js';
 import { applyConversationRelationUpdates } from './relations.js';
 import { processOfflineForUser } from './autonomous.js';
+import { getStoryStateForConversation } from './story.js';
+import { buildSafetyBlockNotice, checkSafety, getSafetySettings } from './safety.js';
+import { logUsage } from './usage.js';
 
 export function characterRow(id: string): Character | null {
   const row = db.prepare('SELECT * FROM characters WHERE id = ?').get(id);
@@ -128,28 +133,19 @@ function insertMessageRow(input: {
 function localVoice(character: Character, values: EmotionValues, text: string): VoiceMeta {
   const dom = dominantEmotion(values);
   const vs = character.voiceSettings || { pitch: '보통', speed: '보통', timbre: '' };
-  const baseRate =
-    typeof vs.rate === 'number' ? vs.rate : /빠름|경쾌/.test(vs.speed) ? 1.15 : /느림|차분/.test(vs.speed) ? 0.85 : 1;
-  const basePitch = /높음|밝음/.test(vs.pitch) ? 1.1 : /낮음|중저/.test(vs.pitch) ? 0.9 : 1;
-  let rate = baseRate;
-  let pitch = basePitch;
-  /* 감정별 음성 변화 on: 기쁨/설렘은 조금 빠르고 높게, 슬픔/외로움은 조금 느리고 낮게 */
-  if (vs.emotionVoice !== false) {
-    if (['joy', 'excitement', 'surprise', 'affection'].includes(dom.key)) {
-      rate = Math.min(1.4, rate * 1.06);
-      pitch = Math.min(1.35, pitch * 1.04);
-    } else if (['sadness', 'loneliness', 'hurt', 'longing', 'fear', 'anxiety'].includes(dom.key)) {
-      rate = Math.max(0.7, rate * 0.94);
-      pitch = Math.max(0.7, pitch * 0.96);
-    }
-  }
+  /* 9단계: voice_settings 의 감정별 음성 프로필(피치/속도 배율)을 실제 Web Speech 파라미터에 반영 */
+  const resolved = resolveEmotionVoice(vs, dom.key);
+  const profile = EMOTION_VOICE_PROFILES[dom.key] ?? EMOTION_VOICE_PROFILES.joy;
   return {
-    tone: `${vs.timbre || '기본 음색'} · ${dom.key}`,
+    tone: `${vs.timbre || '기본 음색'} · ${resolved.applied ? profile.tone : dom.key}`,
     emotion: dom.key,
-    speed: Math.round(rate * 100) / 100,
-    pitch: Math.round(pitch * 100) / 100,
+    speed: resolved.rate,
+    pitch: resolved.pitch,
     durationSec: Math.max(1, Math.round(text.replace(/\s/g, '').length / 5.5)),
     speakText: text,
+    emotionLabel: profile.label,
+    emotionVoiceApplied: resolved.applied,
+    profileLabel: resolved.profileLabel,
   };
 }
 
@@ -268,6 +264,15 @@ export async function getConversationDetail(conversationId: string, userId: stri
   const clock = tickClock(world.id, userId);
   const emotions = getEmotionState(userId, character.id);
   const detailConv = getConversationRow(conv.id)!;
+  /* 9단계: 스토리 모드 대화면 현재 챕터·진행률·분기 선택지·엔딩 상태를 함께 내려준다 */
+  let story = null;
+  if (detailConv.mode === 'story') {
+    try {
+      story = getStoryStateForConversation(conv.id, userId);
+    } catch (err) {
+      console.warn('[story] 상태 조회 실패:', (err as Error).message);
+    }
+  }
   return {
     conversation: detailConv,
     character,
@@ -278,6 +283,7 @@ export async function getConversationDetail(conversationId: string, userId: stri
     memories: listMemories(character.id, userId),
     stage: computeStage(character, world, clock, emotions),
     summaries: listSummariesByConversation(conv.id, userId),
+    story,
   };
 }
 
@@ -316,6 +322,7 @@ export async function processProactive(userId: string): Promise<{ generated: num
 
     if (hoursSinceUser >= 6 && hoursSinceProactive >= 6) {
       const seed = hashString(`${conv.id}:${conv.lastUserAt}:${Math.floor(now / 600_000)}`);
+      const proactiveStartMs = Date.now();
       const result = await provider.generateProactive({
         character,
         world,
@@ -323,6 +330,21 @@ export async function processProactive(userId: string): Promise<{ generated: num
         hoursElapsed: hoursSinceUser,
         seed,
       });
+      try {
+        logUsage({
+          userId,
+          conversationId: conv.id,
+          characterId: character.id,
+          kind: 'proactive',
+          engine: result.engine,
+          model: provider.model,
+          promptText: `${character.name} 선제 연락 · ${character.personality} ${character.speechStyle}`,
+          completionText: `${result.actionText} ${result.content}`,
+          latencyMs: Date.now() - proactiveStartMs,
+        });
+      } catch {
+        /* 사용량 로그 실패는 선제 연락을 막지 않는다 */
+      }
       const emotions = getEmotionState(userId, character.id);
       const ts = nowIso();
       insertMessageRow({
@@ -394,6 +416,77 @@ export async function sendMessage(conversationId: string, userId: string, input:
   const content = rawContent.slice(0, 2000);
   const action = actionText.slice(0, 500);
 
+  /* 11단계: 규칙 기반 콘텐츠 안전 필터 — 위험/자해/폭력/불법 입력은 역할극으로 진행하지 않고 안전 안내를 반환 */
+  const safetySettings = getSafetySettings(userId);
+  const safetyCheck = checkSafety(`${content} ${action}`.trim(), safetySettings);
+  if (safetyCheck.blocked) {
+    const clockStay = tickClock(world.id, userId);
+    const ts = nowIso();
+    const blockedUserMsg = insertMessageRow({
+      conversationId: conv.id,
+      role: 'user',
+      content,
+      actionText: action,
+      engine: 'safety-filter',
+      createdAt: ts,
+    });
+    const notice = buildSafetyBlockNotice({
+      userId,
+      characterId: character.id,
+      conversationId: conv.id,
+      check: safetyCheck,
+      excerpt: content || action,
+    });
+    const safetyReply = insertMessageRow({
+      conversationId: conv.id,
+      role: 'character',
+      content: notice.message,
+      actionText: '',
+      thought: '',
+      choices: [],
+      emotionDelta: {},
+      memoriesUsed: [],
+      memoriesExtracted: [],
+      voiceMeta: null,
+      proactive: false,
+      engine: 'safety-filter',
+      createdAt: new Date(Date.parse(ts) + 1).toISOString(),
+    });
+    db.prepare('UPDATE conversations SET last_message_at = ?, unread_count = 0 WHERE id = ?').run(
+      safetyReply.createdAt,
+      conv.id,
+    );
+    const emotionsNow = getEmotionState(userId, character.id);
+    let storyNow = null;
+    if (conv.mode === 'story') {
+      try {
+        storyNow = getStoryStateForConversation(conv.id, userId);
+      } catch {
+        storyNow = null;
+      }
+    }
+    return {
+      conversation: getConversationRow(conv.id)!,
+      userMessage: blockedUserMsg,
+      reply: safetyReply,
+      emotions: emotionsNow,
+      extractedMemories: [],
+      usedMemories: [],
+      conflicts: [],
+      clock: clockStay,
+      events: [],
+      stage: computeStage(character, world, clockStay, emotionsNow),
+      summary: null,
+      summaryMemories: [],
+      relationUpdates: [],
+      secretReveals: [],
+      secretGate: { lockedCount: 0, revealedCount: 0, blockedOtherCount: 0 },
+      safety: notice,
+      storyState: storyNow,
+    };
+  }
+
+  const turnStartMs = Date.now();
   const clockBefore = tickClock(world.id, userId);
   const nowIsoStr = nowIso();
   const userMsgId = uid('msg');
@@ -547,6 +640,34 @@ export async function sendMessage(conversationId: string, userId: string, input:
     console.warn('[ai] 외부 LLM 실패 → 로컬 엔진 폴백:', (err as Error).message);
   }
 
+  /* 10단계: 턴별 토큰/추정 비용 사용량 로그 (본인 user_id 범위) */
+  try {
+    const promptEstimate = [
+      character.name,
+      character.personality,
+      character.speechStyle,
+      character.worldSetting,
+      history.slice(-8).map((m) => `${m.role}: ${m.content} ${m.actionText}`).join(' '),
+      hits.map((h) => h.content).join(' '),
+      content,
+      action,
+    ].join(' ');
+    logUsage({
+      userId,
+      conversationId: conv.id,
+      characterId: character.id,
+      kind: 'reply',
+      engine: reply.engine,
+      model: provider.model,
+      promptText: promptEstimate,
+      completionText: `${reply.actionText} ${reply.thought ?? ''} ${reply.content}`,
+      usage: reply.usage,
+      latencyMs: Date.now() - turnStartMs,
+    });
+  } catch (err) {
+    console.warn('[usage] 사용량 로그 기록 실패:', (err as Error).message);
+  }
+
   /* 6. 외부 LLM이 제안한 추가 기억 저장 */
   if (reply.extraMemories?.length) {
     for (const raw of reply.extraMemories.slice(0, 3)) {
@@ -661,6 +782,15 @@ export async function sendMessage(conversationId: string, userId: string, input:
     }
   }
 
+  let storyState = null;
+  if (conv.mode === 'story') {
+    try {
+      storyState = getStoryStateForConversation(conv.id, userId);
+    } catch {
+      storyState = null;
+    }
+  }
+
   return {
     conversation: getConversationRow(conv.id)!,
     userMessage,
@@ -681,6 +811,8 @@ export async function sendMessage(conversationId: string, userId: string, input:
       revealedCount: secretEval.reveals.length,
       blockedOtherCount: 0,
     },
+    safety: null,
+    storyState,
   };
 }
 
@@ -810,6 +942,7 @@ export async function regenerateReply(
   if (!userMsg) throw Object.assign(new Error('다시 생성할 사용자 메시지가 없습니다.'), { status: 400 });
 
   db.prepare('DELETE FROM messages WHERE id = ?').run(target.id);
+  const regenStartMs = Date.now();
 
   const clockBefore = tickClock(world.id, userId);
   const emotions = getEmotionState(userId, character.id);
@@ -848,6 +981,22 @@ export async function regenerateReply(
   } catch (err) {
     reply = getLocalProvider().generateReplySync(ctx);
     console.warn('[ai] 외부 LLM 실패 → 로컬 엔진 폴백:', (err as Error).message);
+  }
+  try {
+    logUsage({
+      userId,
+      conversationId: conv.id,
+      characterId: character.id,
+      kind: 'regenerate',
+      engine: reply.engine,
+      model: provider.model,
+      promptText: `${character.name} ${query} ${prevMessages.slice(-8).map((m) => m.content).join(' ')} ${hits.map((h) => h.content).join(' ')}`,
+      completionText: `${reply.actionText} ${reply.thought ?? ''} ${reply.content}`,
+      usage: reply.usage,
+      latencyMs: Date.now() - regenStartMs,
+    });
+  } catch (err) {
+    console.warn('[usage] 사용량 로그 기록 실패:', (err as Error).message);
   }
   const hitsById = new Map(hits.map((h) => [h.id, h]));
   const usedMemories: MemoryHitBrief[] = reply.usedMemoryIds

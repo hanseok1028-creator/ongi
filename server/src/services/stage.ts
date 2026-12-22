@@ -132,6 +132,10 @@ export function computeStage(
     night: '고요한 밤 기운',
   }[tod];
 
+  const domMeta = EMOTION_META[dom.key] ?? EMOTION_META.joy;
+  /* 9단계: 지배 감정에 따른 표정 라벨 보정 — 캐릭터 표정 슬롯이 감정과 어긋나면 지배 감정 라벨을 함께 노출한다 */
+  const emotionLabel = `${domMeta.emoji} ${domMeta.label}`;
+
   return {
     expressionName,
     expressionLabel,
@@ -139,6 +143,12 @@ export function computeStage(
     location,
     mood,
     moodLabel: `${moodLabel(mood)} · ${timeMood}`,
+    dominantEmotion: dom.key,
+    dominantEmotionLabel: domMeta.label,
+    dominantEmotionEmoji: domMeta.emoji,
+    dominantEmotionColor: domMeta.color,
+    dominantEmotionValue: dom.value,
+    emotionLabel,
     timeOfDay: tod,
     timeOfDayLabel: timeOfDayKo(tod),
     timeMoodLabel: timeMood,

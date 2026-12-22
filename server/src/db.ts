@@ -11,7 +11,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -377,6 +377,126 @@ CREATE TABLE IF NOT EXISTS stories (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+/* ── 9단계: 스토리 진행도(user_id 별 분리) · 엔딩 기록 ── */
+CREATE TABLE IF NOT EXISTS story_progress (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  conversation_id TEXT,
+  current_chapter INTEGER NOT NULL DEFAULT 1,
+  total_chapters INTEGER NOT NULL DEFAULT 3,
+  progress INTEGER NOT NULL DEFAULT 0,
+  chosen_branches TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  ending_key TEXT,
+  started_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT,
+  UNIQUE (user_id, story_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_story_progress_user ON story_progress(user_id, character_id);
+CREATE INDEX IF NOT EXISTS idx_story_progress_conv ON story_progress(conversation_id);
+
+CREATE TABLE IF NOT EXISTS story_endings (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  ending_key TEXT NOT NULL,
+  ending_label TEXT NOT NULL,
+  ending_type TEXT NOT NULL,
+  ending_summary TEXT NOT NULL DEFAULT '',
+  chapter_path TEXT NOT NULL DEFAULT '[]',
+  achieved_at TEXT NOT NULL,
+  UNIQUE (user_id, story_id, ending_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_story_endings_user ON story_endings(user_id, story_id);
+
+/* ── 10단계: 턴별 토큰/비용 사용량 로그 · 엔진 선택 시뮬레이션 기록 ── */
+CREATE TABLE IF NOT EXISTS usage_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  character_id TEXT,
+  group_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'reply',
+  engine TEXT NOT NULL DEFAULT 'local',
+  model TEXT,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  estimated_cost_usd REAL NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_logs_user ON usage_logs(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS engine_preferences (
+  user_id TEXT PRIMARY KEY,
+  preferred_engine TEXT NOT NULL DEFAULT 'local',
+  updated_at TEXT NOT NULL
+);
+
+/* ── 11단계: 안전 필터 설정/로그 · 신고 · 차단 ── */
+CREATE TABLE IF NOT EXISTS safety_logs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  character_id TEXT,
+  conversation_id TEXT,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'high',
+  matched_keyword TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT 'blocked',
+  excerpt TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_safety_logs_user ON safety_logs(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS safety_settings (
+  user_id TEXT PRIMARY KEY,
+  filter_enabled INTEGER NOT NULL DEFAULT 1,
+  sensitivity TEXT NOT NULL DEFAULT 'medium',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS safety_setting_history (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  filter_enabled INTEGER NOT NULL,
+  sensitivity TEXT NOT NULL,
+  changed_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_safety_history_user ON safety_setting_history(user_id, changed_at);
+
+CREATE TABLE IF NOT EXISTS reports (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL DEFAULT 'other',
+  detail TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reports_user ON reports(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS blocked_characters (
+  user_id TEXT NOT NULL,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, character_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocked_user ON blocked_characters(user_id);
 `;
 
 export function migrate(): void {
@@ -406,6 +526,19 @@ export function migrate(): void {
   addColumnIfMissing('character_relations', 'base_relation_id', 'TEXT');
   addColumnIfMissing('character_relations', 'is_override', 'INTEGER NOT NULL DEFAULT 0');
   rebuildWorldClockIfNeeded();
+
+  /* ── 9~12단계 스키마 (비파괴 · v5) — 새 테이블은 SCHEMA_SQL 의 CREATE IF NOT EXISTS 로 추가된다 ── */
+  addColumnIfMissing('stories', 'ending_state', 'TEXT');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_story_progress_user ON story_progress(user_id, character_id);
+    CREATE INDEX IF NOT EXISTS idx_story_progress_conv ON story_progress(conversation_id);
+    CREATE INDEX IF NOT EXISTS idx_story_endings_user ON story_endings(user_id, story_id);
+    CREATE INDEX IF NOT EXISTS idx_usage_logs_user ON usage_logs(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_safety_logs_user ON safety_logs(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_safety_history_user ON safety_setting_history(user_id, changed_at);
+    CREATE INDEX IF NOT EXISTS idx_reports_user ON reports(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_blocked_user ON blocked_characters(user_id);
+  `);
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, character_id);

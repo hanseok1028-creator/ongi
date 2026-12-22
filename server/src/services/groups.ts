@@ -51,6 +51,8 @@ import { detectIntent } from '../ai/local-engine.js';
 import { searchMemories } from '../ai/memory.js';
 import { extractKeywords, hashString, tokenizeWords } from '../ai/text.js';
 import type { ReplyContext } from '../ai/types.js';
+import { buildSafetyBlockNotice, checkSafety, getSafetySettings } from './safety.js';
+import { logUsage } from './usage.js';
 
 type Row = Record<string, unknown>;
 
@@ -336,6 +338,44 @@ export async function sendGroupMessage(
   const action = String(input.actionText ?? '').trim().slice(0, 500);
   if (!content && !action) throw Object.assign(new Error('메시지 내용이 비어 있습니다.'), { status: 400 });
 
+  /* 11단계: 단체 대화에서도 동일한 규칙 기반 안전 필터 적용 */
+  const safetyCheck = checkSafety(`${content} ${action}`.trim(), getSafetySettings(userId));
+  if (safetyCheck.blocked) {
+    const tsBlock = nowIso();
+    const blockedUser = insertGroupMessage({
+      groupId,
+      role: 'user',
+      characterId: null,
+      characterName: '플레이어',
+      content,
+      actionText: action,
+      createdAt: tsBlock,
+    });
+    const notice = buildSafetyBlockNotice({
+      userId,
+      characterId: null,
+      conversationId: null,
+      check: safetyCheck,
+      excerpt: content || action,
+    });
+    const safetyMsg = insertGroupMessage({
+      groupId,
+      role: 'system',
+      characterId: null,
+      characterName: '안전 안내',
+      content: notice.message,
+      createdAt: new Date(Date.parse(tsBlock) + 1).toISOString(),
+    });
+    return {
+      group: decodeGroup(ownedGroupRow(groupId, userId), userId),
+      userMessage: blockedUser,
+      replies: [safetyMsg],
+      secretGate: { blockedSecrets: 0, perMember: [] },
+      clock: getClock(world.id, userId),
+      safety: notice,
+    };
+  }
+
   const chars = memberCharacters(groupId, userId);
   if (chars.length < 2) throw Object.assign(new Error('단체 대화 멤버가 부족합니다.'), { status: 400 });
   const clockBefore = tickClock(world.id, userId);
@@ -479,10 +519,27 @@ export async function sendGroupMessage(
     };
 
     let gen: Awaited<ReturnType<typeof provider.generateReply>>;
+    const memberStartMs = Date.now();
     try {
       gen = await provider.generateReply(ctx);
     } catch {
       gen = getLocalProvider().generateReplySync(ctx);
+    }
+    try {
+      logUsage({
+        userId,
+        groupId,
+        characterId: member.id,
+        kind: 'group_reply',
+        engine: gen.engine,
+        model: provider.model,
+        promptText: `${member.name} ${query} ${safeHits.map((h) => h.content).join(' ')}`,
+        completionText: `${gen.actionText} ${gen.thought ?? ''} ${gen.content}`,
+        usage: gen.usage,
+        latencyMs: Date.now() - memberStartMs,
+      });
+    } catch (err) {
+      console.warn('[usage] 단체 대화 사용량 로그 실패:', (err as Error).message);
     }
 
     /* API 응답 안전망: 금지 비밀이 응답에 새어 나오면 차단 */

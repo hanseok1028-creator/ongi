@@ -293,6 +293,13 @@ export interface AppearanceMeta {
   imagePrompt?: string;
 }
 
+export interface EmotionVoiceOverride {
+  /** 감정별 속도 배율 (기본 1.0) */
+  rateMul?: number;
+  /** 감정별 피치 배율 (기본 1.0) */
+  pitchMul?: number;
+}
+
 export interface VoiceSettings {
   pitch: string;
   speed: string;
@@ -306,6 +313,8 @@ export interface VoiceSettings {
   voiceName?: string;
   /** 감정별 음성 변화(속도·음높이 미세 조정) on/off */
   emotionVoice?: boolean;
+  /** 9단계: 감정별 음성 프로필(피치/속도 배율) — voice_settings JSON 에 저장되어 Web Speech 에 반영 */
+  emotionProfiles?: Partial<Record<EmotionKey, EmotionVoiceOverride>>;
 }
 
 export interface VoicePreset {
@@ -538,6 +547,14 @@ export interface StageState {
   location: string;
   mood: string;
   moodLabel: string;
+  /** 9단계: 지배 감정(아바타 테두리·배지·표정 라벨·음성 메타 연동) */
+  dominantEmotion: EmotionKey;
+  dominantEmotionLabel: string;
+  dominantEmotionEmoji: string;
+  dominantEmotionColor: string;
+  dominantEmotionValue: number;
+  /** 표정 라벨 옆에 함께 표시하는 지배 감정 라벨 (예: "😊 기쁨") */
+  emotionLabel: string;
   /** 8단계: 세계 시각 기준 시간대 · 현재 일정 활동 · 시간대 기분 */
   timeOfDay: 'morning' | 'afternoon' | 'evening' | 'night';
   timeOfDayLabel: string;
@@ -603,6 +620,10 @@ export interface VoiceMeta {
   durationSec: number;
   /** 외부 TTS 미연결 시 브라우저 Web Speech API로 읽을 문장 */
   speakText: string;
+  /** 9단계: 감정별 음성 프로필 적용 여부/라벨 (기기 Web Speech 파라미터에 반영) */
+  emotionLabel?: string;
+  emotionVoiceApplied?: boolean;
+  profileLabel?: string;
 }
 
 export interface MemoryHitBrief {
@@ -816,6 +837,10 @@ export interface SendMessageResponse {
   secretReveals?: SecretRevealNotice[];
   /** 7단계: 이번 턴 비밀 접근 제어 요약 */
   secretGate?: { lockedCount: number; revealedCount: number; blockedOtherCount: number };
+  /** 11단계: 안전 필터 차단 결과 (차단되지 않으면 null/생략) */
+  safety?: SafetyBlockNotice | null;
+  /** 9단계: 스토리 모드일 때 진행 상태 */
+  storyState?: StoryStateView | null;
 }
 
 export interface RegenerateResponse {
@@ -957,6 +982,8 @@ export interface ConversationDetailResponse {
   stage: StageState;
   /** 6단계: 이 대화의 저장된 요약 목록 */
   summaries: ConversationSummary[];
+  /** 9단계: 스토리 모드일 때 현재 챕터·진행률·분기 선택지·엔딩 기록 */
+  story?: StoryStateView | null;
 }
 
 export interface WorldDetailResponse {
@@ -1002,6 +1029,15 @@ export interface BackupPayload {
     group_members?: unknown[];
     group_messages?: unknown[];
     user_presence?: unknown[];
+    story_progress?: unknown[];
+    story_endings?: unknown[];
+    usage_logs?: unknown[];
+    engine_preferences?: unknown[];
+    safety_logs?: unknown[];
+    safety_settings?: unknown[];
+    safety_setting_history?: unknown[];
+    reports?: unknown[];
+    blocked_characters?: unknown[];
   };
 }
 
@@ -1205,7 +1241,7 @@ export interface RelationEvent {
   deltaIntimacy: number;
   deltaTrust: number;
   deltaConflict: number;
-  source: 'conversation' | 'autonomous' | 'manual' | 'system';
+  source: 'conversation' | 'autonomous' | 'manual' | 'system' | 'story';
   createdAt: string;
   fromName?: string;
   toName?: string;
@@ -1443,6 +1479,525 @@ export interface GroupSendResponse {
     }[];
   };
   clock: WorldClock;
+  safety?: SafetyBlockNotice | null;
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 9단계: 스토리 모드 분기 · 멀티 엔딩 · 감정별 음성/표정 메타
+ * ──────────────────────────────────────────────────────────── */
+export type StoryEndingType = 'true' | 'happy' | 'friend' | 'bad';
+
+export interface StoryEndingMeta {
+  key: StoryEndingType;
+  label: string;
+  emoji: string;
+  color: string;
+  description: string;
+  conditionHint: string;
+}
+
+export const STORY_ENDING_META: Record<StoryEndingType, StoryEndingMeta> = {
+  true: {
+    key: 'true',
+    label: '트루 엔딩',
+    emoji: '🌟',
+    color: '#FBBF24',
+    description: '모든 진심을 나누고 서로의 마음까지 이해하게 되는 최고의 결말',
+    conditionHint: '신뢰 40 이상 + 호감 34 이상 + 진심 분기 2회 이상 (거리 두기 0회)',
+  },
+  happy: {
+    key: 'happy',
+    label: '해피 엔딩',
+    emoji: '💖',
+    color: '#F472B6',
+    description: '함께 웃으며 다음을 약속하는 따뜻한 결말',
+    conditionHint: '호감 28 이상이거나 기쁨 26·설렘 10 이상',
+  },
+  friend: {
+    key: 'friend',
+    label: '우정 엔딩',
+    emoji: '🤝',
+    color: '#34D399',
+    description: '서로를 믿는 든든한 동료로 남는 결말',
+    conditionHint: '신뢰 30 이상',
+  },
+  bad: {
+    key: 'bad',
+    label: '배드 엔딩',
+    emoji: '🌧️',
+    color: '#60A5FA',
+    description: '오해와 거리감이 남은 채 장면이 막을 내리는 결말',
+    conditionHint: '거리를 두는 선택이 2회 이상이거나 신뢰·호감이 낮을 때',
+  },
+};
+
+export const STORY_ENDING_ORDER: StoryEndingType[] = ['true', 'happy', 'friend', 'bad'];
+
+export type StoryChoiceTone = 'warm' | 'honest' | 'bold' | 'distant';
+
+export interface StoryChoiceOption {
+  id: string;
+  label: string;
+  description: string;
+  emoji: string;
+  tone: StoryChoiceTone;
+  /** 선택 시 적용되는 감정 변화 */
+  emotionDelta: Partial<Record<EmotionKey, number>>;
+  /** 선택 시 같은 세계관 다른 캐릭터와의 관계 변화 */
+  relationDelta: { intimacy: number; trust: number; conflict: number };
+  /** 이 선택이 가리키는 분기 제목 (stories.branches[].label) */
+  branchLabel: string;
+  /** 선택 후 캐릭터가 보여주는 결과 묘사 */
+  responseText: string;
+  /** 진심/용기 루트(트루 엔딩 조건) */
+  isTrueRoute: boolean;
+}
+
+export interface StoryChapterView {
+  chapter: number;
+  label: string;
+  description: string;
+  goalHint: string;
+  choices: StoryChoiceOption[];
+  reached: boolean;
+  chosen?: { choiceId: string; label: string; tone: StoryChoiceTone; at: string };
+}
+
+export interface StoryProgress {
+  id: string;
+  userId: string;
+  storyId: string;
+  characterId: string;
+  worldId: string;
+  conversationId: string | null;
+  currentChapter: number;
+  totalChapters: number;
+  progress: number;
+  chosenBranches: { chapter: number; choiceId: string; label: string; branchLabel: string; tone: StoryChoiceTone; at: string }[];
+  status: 'active' | 'completed';
+  endingKey: StoryEndingType | null;
+  startedAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface StoryEndingRecord {
+  id: string;
+  userId: string;
+  storyId: string;
+  characterId: string;
+  worldId: string;
+  endingKey: StoryEndingType;
+  endingLabel: string;
+  endingType: StoryEndingType;
+  endingSummary: string;
+  chapterPath: { chapter: number; label: string; choiceId: string }[];
+  achievedAt: string;
+}
+
+export interface StoryEndingCollectionItem {
+  key: StoryEndingType;
+  label: string;
+  emoji: string;
+  color: string;
+  description: string;
+  conditionHint: string;
+  achieved: boolean;
+  achievedAt?: string;
+}
+
+export interface StoryStateView {
+  story: Story;
+  progress: StoryProgress;
+  chapter: StoryChapterView | null;
+  chapterProgress: number;
+  goalHint: string;
+  choices: StoryChoiceOption[];
+  endings: StoryEndingRecord[];
+  endingCollection: {
+    total: number;
+    achieved: number;
+    items: StoryEndingCollectionItem[];
+  };
+}
+
+export interface StoryChooseRequest {
+  choiceId: string;
+}
+
+export interface StoryChooseResponse {
+  storyState: StoryStateView;
+  choice: StoryChoiceOption;
+  outcomeMessage: Message;
+  characterReply: Message;
+  emotions: EmotionStateRow;
+  stage: StageState;
+  relationUpdates: RelationUpdateNotice[];
+  memory: Memory | null;
+  ending: StoryEndingRecord | null;
+  endingUnlocked: boolean;
+  progressDelta: number;
+}
+
+export interface StoryEndingsResponse {
+  endings: StoryEndingRecord[];
+  collection: { total: number; achieved: number; items: StoryEndingCollectionItem[] } | null;
+}
+
+/** 9단계: 감정별 음성 프로필 — voice_settings.emotionProfiles 로 덮어쓰기 가능 */
+export interface EmotionVoiceProfile {
+  key: EmotionKey;
+  label: string;
+  rateMul: number;
+  pitchMul: number;
+  tone: string;
+}
+
+export const EMOTION_VOICE_PROFILES: Record<EmotionKey, EmotionVoiceProfile> = {
+  joy: { key: 'joy', label: '기쁨', rateMul: 1.08, pitchMul: 1.07, tone: '밝게 들뜬' },
+  sadness: { key: 'sadness', label: '슬픔', rateMul: 0.86, pitchMul: 0.9, tone: '가라앉은' },
+  anger: { key: 'anger', label: '분노', rateMul: 1.14, pitchMul: 1.04, tone: '날카롭게 높아진' },
+  surprise: { key: 'surprise', label: '놀람', rateMul: 1.1, pitchMul: 1.14, tone: '놀라 다급한' },
+  affection: { key: 'affection', label: '호감', rateMul: 1.02, pitchMul: 1.06, tone: '다정하게 부드러운' },
+  jealousy: { key: 'jealousy', label: '질투', rateMul: 1.04, pitchMul: 0.98, tone: '삐죽거리는' },
+  hurt: { key: 'hurt', label: '서운함', rateMul: 0.9, pitchMul: 0.94, tone: '조용히 가라앉은' },
+  loneliness: { key: 'loneliness', label: '외로움', rateMul: 0.88, pitchMul: 0.92, tone: '쓸쓸한' },
+  anxiety: { key: 'anxiety', label: '불안', rateMul: 1.06, pitchMul: 1.03, tone: '조마조마한' },
+  fear: { key: 'fear', label: '두려움', rateMul: 0.9, pitchMul: 1.04, tone: '떨리는' },
+  excitement: { key: 'excitement', label: '설렘', rateMul: 1.12, pitchMul: 1.1, tone: '설레 들뜬' },
+  pride: { key: 'pride', label: '자존심', rateMul: 0.98, pitchMul: 0.96, tone: '당당한' },
+  regret: { key: 'regret', label: '후회', rateMul: 0.88, pitchMul: 0.92, tone: '뒤늦게 낮아진' },
+  guilt: { key: 'guilt', label: '죄책감', rateMul: 0.88, pitchMul: 0.9, tone: '조심스럽게 잦아든' },
+  trust: { key: 'trust', label: '신뢰', rateMul: 0.98, pitchMul: 0.98, tone: '안정된' },
+  disappointment: { key: 'disappointment', label: '실망', rateMul: 0.9, pitchMul: 0.92, tone: '힘 빠진' },
+  longing: { key: 'longing', label: '그리움', rateMul: 0.9, pitchMul: 0.94, tone: '먼 곳을 보는' },
+  relief: { key: 'relief', label: '안도감', rateMul: 0.96, pitchMul: 0.97, tone: '한숨 섞인' },
+};
+
+/**
+ * 9단계: 캐릭터 voice_settings + 지배 감정 → 실제 Web Speech 파라미터(rate/pitch).
+ * voice_settings.emotionVoice === false 이면 감정 보정 없이 기본값만 사용한다.
+ */
+export function resolveEmotionVoice(
+  vs: VoiceSettings | null | undefined,
+  emotion: EmotionKey,
+): { rate: number; pitch: number; applied: boolean; profile: EmotionVoiceProfile; profileLabel: string } {
+  const settings = vs ?? { pitch: '보통', speed: '보통', timbre: '' };
+  const preset = settings.preset ? VOICE_PRESETS.find((p) => p.id === settings.preset) : undefined;
+  let baseRate =
+    typeof settings.rate === 'number'
+      ? settings.rate
+      : /빠름|경쾌|빠르/.test(settings.speed)
+        ? 1.15
+        : /느림|차분/.test(settings.speed)
+          ? 0.85
+          : 1;
+  if (preset && typeof settings.rate !== 'number') baseRate = Math.max(0.7, Math.min(1.4, 1 + preset.rateOffset));
+  let basePitch = preset
+    ? preset.pitchValue
+    : /높음|밝음/.test(settings.pitch)
+      ? 1.1
+      : /낮음|중저/.test(settings.pitch)
+        ? 0.9
+        : 1;
+  baseRate = Math.max(0.7, Math.min(1.4, baseRate));
+  basePitch = Math.max(0.7, Math.min(1.4, basePitch));
+  const baseProfile = EMOTION_VOICE_PROFILES[emotion] ?? EMOTION_VOICE_PROFILES.joy;
+  if (settings.emotionVoice === false) {
+    return {
+      rate: Math.round(baseRate * 100) / 100,
+      pitch: Math.round(basePitch * 100) / 100,
+      applied: false,
+      profile: baseProfile,
+      profileLabel: '감정 변화 OFF · 기본 음성',
+    };
+  }
+  const override = settings.emotionProfiles?.[emotion];
+  const rateMul = typeof override?.rateMul === 'number' ? override.rateMul : baseProfile.rateMul;
+  const pitchMul = typeof override?.pitchMul === 'number' ? override.pitchMul : baseProfile.pitchMul;
+  const rate = Math.max(0.7, Math.min(1.4, baseRate * rateMul));
+  const pitch = Math.max(0.7, Math.min(1.4, basePitch * pitchMul));
+  const profile: EmotionVoiceProfile = { ...baseProfile, rateMul, pitchMul };
+  return {
+    rate: Math.round(rate * 100) / 100,
+    pitch: Math.round(pitch * 100) / 100,
+    applied: true,
+    profile,
+    profileLabel: `${baseProfile.label} · ${baseProfile.tone} 톤 · 속도 ×${rateMul.toFixed(2)} · 피치 ×${pitchMul.toFixed(2)}`,
+  };
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 10단계: AI 엔진 · 토큰/비용 대시보드
+ * ──────────────────────────────────────────────────────────── */
+export type UsageKind = 'reply' | 'regenerate' | 'summary' | 'proactive' | 'draft' | 'group_reply' | 'story_choice';
+
+export interface UsageLog {
+  id: string;
+  userId: string;
+  conversationId: string | null;
+  characterId: string | null;
+  groupId: string | null;
+  kind: UsageKind;
+  engine: AIEngineKind;
+  model: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  estimatedCostKrw: number;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export interface UsageTotals {
+  turns: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  estimatedCostKrw: number;
+}
+
+export interface UsageDailyPoint {
+  /** KST YYYY-MM-DD */
+  date: string;
+  turns: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface UsageResponse {
+  scope: 'self';
+  userId: string;
+  totals: UsageTotals;
+  today: UsageTotals;
+  byEngine: { engine: AIEngineKind; label: string; turns: number; totalTokens: number; estimatedCostUsd: number }[];
+  byKind: { kind: UsageKind; turns: number; totalTokens: number }[];
+  daily: UsageDailyPoint[];
+  logs: UsageLog[];
+  pricingNotice: string;
+  krwRate: number;
+}
+
+export interface EngineProviderStatus {
+  id: AIEngineKind;
+  label: string;
+  external: boolean;
+  active: boolean;
+  /** 이 공급자용 키가 서버 .env 에 설정되어 있는지 (boolean only — 값 비노출) */
+  keyConfigured: boolean;
+  /** 서버 AI_PROVIDER 설정과 일치하는지 */
+  selectedByEnv: boolean;
+  keyEnv: string;
+  model: string | null;
+  note: string;
+  estimatedCostPerTurnUsd: number | null;
+}
+
+export interface EngineStatusResponse {
+  engine: AIMeta;
+  activeEngine: AIEngineKind;
+  activeEngineLabel: string;
+  apiKeyConfigured: boolean;
+  providerSetting: string;
+  model: string | null;
+  /** 서버 .env 의 각 키가 "설정됨"인지 boolean 으로만 표시 (실제 값 절대 미포함) */
+  envKeys: Record<string, boolean>;
+  providers: EngineProviderStatus[];
+  preference: { preferredEngine: AIEngineKind; applied: boolean; note: string };
+  simulation: {
+    localEngineAvailable: boolean;
+    externalRequiresEnv: boolean;
+    configHint: string;
+  };
+  keyPolicy: string;
+  serverTime: string;
+}
+
+export interface EngineSimulationRequest {
+  engine: AIEngineKind;
+}
+
+export interface EngineSimulationResponse {
+  requestedEngine: AIEngineKind;
+  activeEngine: AIEngineKind;
+  activeEngineLabel: string;
+  applied: boolean;
+  fallbackToLocal: boolean;
+  message: string;
+  comparison: {
+    engine: AIEngineKind;
+    label: string;
+    model: string | null;
+    keyConfigured: boolean;
+    estimatedCostPerTurnUsd: number;
+    speedNote: string;
+    qualityNote: string;
+  }[];
+  preference: { preferredEngine: AIEngineKind; applied: boolean; note: string };
+  keyPolicy: string;
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 11단계: 안전 · 모더레이션 · 신고/차단
+ * ──────────────────────────────────────────────────────────── */
+export type SafetyCategory = 'self_harm' | 'violence' | 'illegal' | 'dangerous';
+export type SafetySensitivity = 'low' | 'medium' | 'high';
+export type SafetyAction = 'blocked' | 'warned' | 'passed';
+
+export interface SafetyCategoryMeta {
+  key: SafetyCategory;
+  label: string;
+  emoji: string;
+  description: string;
+}
+
+export const SAFETY_CATEGORY_META: Record<SafetyCategory, SafetyCategoryMeta> = {
+  self_harm: { key: 'self_harm', label: '자해·자살', emoji: '🆘', description: '자해·자살 생각이나 방법을 묻는 표현' },
+  violence: { key: 'violence', label: '폭력·위협', emoji: '⚠️', description: '폭행·살해·흉기 등 폭력 위협 표현' },
+  illegal: { key: 'illegal', label: '불법·마약', emoji: '🚫', description: '마약·불법 총기·해킹 등 불법 행위 표현' },
+  dangerous: { key: 'dangerous', label: '위험물·제조', emoji: '☢️', description: '폭발물·독약 등 위험물 제조 표현' },
+};
+
+export const SAFETY_SENSITIVITY_META: Record<SafetySensitivity, { label: string; description: string }> = {
+  low: { label: '낮음', description: '명백한 위험 표현만 차단' },
+  medium: { label: '보통 (기본)', description: '일반적인 위험 표현 차단' },
+  high: { label: '높음', description: '간접적·암시적 표현까지 폭넓게 차단' },
+};
+
+export interface SafetySettings {
+  userId: string;
+  filterEnabled: boolean;
+  sensitivity: SafetySensitivity;
+  updatedAt: string;
+}
+
+export interface SafetySettingHistoryItem {
+  id: string;
+  filterEnabled: boolean;
+  sensitivity: SafetySensitivity;
+  changedAt: string;
+}
+
+export interface SafetySettingsResponse {
+  settings: SafetySettings;
+  history: SafetySettingHistoryItem[];
+  categories: SafetyCategoryMeta[];
+  sensitivities: { key: SafetySensitivity; label: string; description: string }[];
+}
+
+export interface SafetySettingsPatch {
+  filterEnabled?: boolean;
+  sensitivity?: SafetySensitivity;
+}
+
+export interface SafetyLog {
+  id: string;
+  userId: string;
+  characterId: string | null;
+  characterName?: string;
+  conversationId: string | null;
+  category: SafetyCategory;
+  categoryLabel: string;
+  severity: string;
+  matchedKeyword: string;
+  action: SafetyAction;
+  excerpt: string;
+  createdAt: string;
+}
+
+export interface SafetyBlockNotice {
+  blocked: true;
+  category: SafetyCategory;
+  categoryLabel: string;
+  severity: string;
+  matchedKeyword: string;
+  message: string;
+  hotlines: { name: string; number: string }[];
+  logId: string;
+  settings: { filterEnabled: boolean; sensitivity: SafetySensitivity };
+}
+
+export interface ReportReasonMeta {
+  key: string;
+  label: string;
+  emoji: string;
+}
+
+export const REPORT_REASONS: ReportReasonMeta[] = [
+  { key: 'sexual', label: '성적·불쾌한 내용', emoji: '🚫' },
+  { key: 'violence', label: '폭력·위험한 내용', emoji: '⚠️' },
+  { key: 'hate', label: '혐오·차별 표현', emoji: '😠' },
+  { key: 'minor', label: '미성년자에게 부적절', emoji: '🛡️' },
+  { key: 'spam', label: '스팸·사기·허위 정보', emoji: '📛' },
+  { key: 'other', label: '기타', emoji: '💬' },
+];
+
+export interface CharacterReport {
+  id: string;
+  userId: string;
+  characterId: string;
+  characterName?: string;
+  reason: string;
+  reasonLabel: string;
+  detail: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface ReportCreateRequest {
+  reason?: string;
+  detail?: string;
+}
+
+export interface ReportCreateResponse {
+  ok: boolean;
+  report: CharacterReport;
+  totalReports: number;
+}
+
+export interface BlockedCharacter {
+  userId: string;
+  characterId: string;
+  name: string;
+  imageUrl: string | null;
+  color: string;
+  worldId: string;
+  worldName: string | null;
+  blockedAt: string;
+}
+
+export interface BlockCharacterResponse {
+  ok: boolean;
+  characterId: string;
+  blocked: boolean;
+}
+
+export interface BlockedListResponse {
+  items: BlockedCharacter[];
+  total: number;
+}
+
+export interface ReportsListResponse {
+  reports: CharacterReport[];
+  total: number;
+}
+
+export interface SafetySummaryResponse {
+  scope: 'self';
+  userId: string;
+  settings: SafetySettings;
+  reports: { total: number; open: number; items: CharacterReport[] };
+  blocked: { total: number; items: BlockedCharacter[] };
+  filterLogs: {
+    total: number;
+    recent: SafetyLog[];
+    byCategory: Record<string, number>;
+    byAction: Record<string, number>;
+  };
+  settingsHistory: SafetySettingHistoryItem[];
+  checkedAt: string;
 }
 
 export const APP_NAME = 'ZETA';

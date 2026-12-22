@@ -36,14 +36,47 @@ export const LOCAL_USER_ID = 'local-user';
 export const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
 export const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
 
+export type ExternalProviderId = 'openai' | 'anthropic' | 'gemini';
+
+/** 공급자별 .env 키 이름 — 값은 절대 밖으로 내보내지 않고 boolean 설정 여부만 노출한다. */
+export const PROVIDER_KEY_ENV: Record<ExternalProviderId, string> = {
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+};
+
+function rawEnv(name: string): string {
+  return (process.env[name] || '').trim();
+}
+
+/** 해당 공급자의 키가 서버 .env 에 설정되어 있는지 (AI_API_KEY 공통 또는 공급자 전용 키) */
+export function providerKeyConfigured(provider: ExternalProviderId): boolean {
+  return !!(rawEnv('AI_API_KEY') || rawEnv(PROVIDER_KEY_ENV[provider]));
+}
+
+/** 키 설정 "여부"만 boolean 으로 반환한다 — 실제 키 값은 어떤 응답에도 포함하지 않는다. */
+export function envKeyStatus(): Record<string, boolean> {
+  return {
+    AI_API_KEY: !!rawEnv('AI_API_KEY'),
+    AI_PROVIDER: !!rawEnv('AI_PROVIDER'),
+    AI_MODEL: !!rawEnv('AI_MODEL'),
+    OPENAI_API_KEY: !!rawEnv('OPENAI_API_KEY'),
+    ANTHROPIC_API_KEY: !!rawEnv('ANTHROPIC_API_KEY'),
+    GEMINI_API_KEY: !!rawEnv('GEMINI_API_KEY'),
+  };
+}
+
 export function aiConfig() {
-  const apiKey = (process.env.AI_API_KEY || '').trim();
-  const provider = (process.env.AI_PROVIDER || 'openai').trim().toLowerCase() as
-    | 'openai'
-    | 'anthropic'
-    | 'gemini';
+  const providerRaw = (rawEnv('AI_PROVIDER') || 'openai').toLowerCase();
+  const provider = (['openai', 'anthropic', 'gemini'].includes(providerRaw) ? providerRaw : providerRaw) as
+    | ExternalProviderId
+    | string;
+  const specific = PROVIDER_KEY_ENV[provider as ExternalProviderId]
+    ? rawEnv(PROVIDER_KEY_ENV[provider as ExternalProviderId])
+    : '';
+  const apiKey = rawEnv('AI_API_KEY') || specific;
   const model =
-    (process.env.AI_MODEL || '').trim() ||
+    rawEnv('AI_MODEL') ||
     (provider === 'anthropic'
       ? 'claude-sonnet-4-5'
       : provider === 'gemini'

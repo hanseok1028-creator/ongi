@@ -1,6 +1,8 @@
 import {
   EMOTIONS,
+  EMOTION_VOICE_PROFILES,
   WORLD_PRESETS,
+  resolveEmotionVoice,
   type AIMeta,
   type AIEngineKind,
   type CharacterDraft,
@@ -78,7 +80,10 @@ class ExternalLLMProvider implements LLMProvider {
     this.notice = `${EXT_LABELS[kind]} 연결됨 · ${model} (실패 시 로컬 메모리 엔진으로 자동 폴백)`;
   }
 
-  private async callRaw(system: string, user: string): Promise<string> {
+  private async callRaw(
+    system: string,
+    user: string,
+  ): Promise<{ text: string; usage?: { promptTokens?: number; completionTokens?: number } }> {
     if (this.kind === 'openai') {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -98,8 +103,16 @@ class ExternalLLMProvider implements LLMProvider {
         signal: timeoutSignal(),
       });
       if (!res.ok) throw new Error(`openai http ${res.status}`);
-      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-      return data.choices?.[0]?.message?.content ?? '';
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      return {
+        text: data.choices?.[0]?.message?.content ?? '',
+        usage: data.usage
+          ? { promptTokens: data.usage.prompt_tokens, completionTokens: data.usage.completion_tokens }
+          : undefined,
+      };
     }
     if (this.kind === 'anthropic') {
       const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -118,8 +131,16 @@ class ExternalLLMProvider implements LLMProvider {
         signal: timeoutSignal(),
       });
       if (!res.ok) throw new Error(`anthropic http ${res.status}`);
-      const data = (await res.json()) as { content?: { type: string; text?: string }[] };
-      return (data.content ?? []).map((b) => b.text ?? '').join('');
+      const data = (await res.json()) as {
+        content?: { type: string; text?: string }[];
+        usage?: { input_tokens?: number; output_tokens?: number };
+      };
+      return {
+        text: (data.content ?? []).map((b) => b.text ?? '').join(''),
+        usage: data.usage
+          ? { promptTokens: data.usage.input_tokens, completionTokens: data.usage.output_tokens }
+          : undefined,
+      };
     }
     // gemini
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
@@ -136,12 +157,18 @@ class ExternalLLMProvider implements LLMProvider {
     if (!res.ok) throw new Error(`gemini http ${res.status}`);
     const data = (await res.json()) as {
       candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
-    return (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    return {
+      text: (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join(''),
+      usage: data.usageMetadata
+        ? { promptTokens: data.usageMetadata.promptTokenCount, completionTokens: data.usageMetadata.candidatesTokenCount }
+        : undefined,
+    };
   }
 
   async generateReply(ctx: ReplyContext): Promise<ReplyResult> {
-    const raw = await this.callRaw(buildSystemPrompt(ctx), buildUserPrompt(ctx));
+    const { text: raw, usage } = await this.callRaw(buildSystemPrompt(ctx), buildUserPrompt(ctx));
     const json = extractJsonObject(raw);
     if (!json || typeof json.content !== 'string' || !json.content.trim()) {
       throw new Error('LLM 응답 JSON 파싱 실패');
@@ -168,13 +195,18 @@ class ExternalLLMProvider implements LLMProvider {
       }
     }
     const dom = dominantEmotion(ctx.emotions);
+    const resolvedVoice = resolveEmotionVoice(ctx.character.voiceSettings, dom.key);
+    const voiceProfile = EMOTION_VOICE_PROFILES[dom.key] ?? EMOTION_VOICE_PROFILES.joy;
     const voiceMeta: VoiceMeta = {
       tone: String(json.voiceTone ?? dom.key),
       emotion: dom.key,
-      speed: 1,
-      pitch: 1,
+      speed: resolvedVoice.rate,
+      pitch: resolvedVoice.pitch,
       durationSec: Math.max(1, Math.round(content.replace(/\s/g, '').length / 5.5)),
       speakText: content,
+      emotionLabel: voiceProfile.label,
+      emotionVoiceApplied: resolvedVoice.applied,
+      profileLabel: resolvedVoice.profileLabel,
     };
     const extraMemories = Array.isArray(json.newMemories)
       ? (json.newMemories as Record<string, unknown>[]).map((m) => ({
@@ -195,12 +227,13 @@ class ExternalLLMProvider implements LLMProvider {
       usedMemoryIds,
       engine: this.kind,
       extraMemories,
+      usage,
     };
   }
 
   async summarizeConversation(ctx: SummaryContext): Promise<SummaryResult> {
     try {
-      const raw = await this.callRaw(buildSummaryPrompt(ctx), '대화 요약 JSON만 출력하세요.');
+      const { text: raw } = await this.callRaw(buildSummaryPrompt(ctx), '대화 요약 JSON만 출력하세요.');
       const json = extractJsonObject(raw);
       if (json && typeof json.content === 'string' && json.content.trim()) {
         const arr = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 4) : []);
@@ -223,7 +256,7 @@ class ExternalLLMProvider implements LLMProvider {
 
   async generateProactive(ctx: ProactiveContext): Promise<ProactiveResult> {
     try {
-      const raw = await this.callRaw(buildProactivePrompt(ctx), '지금 선제 메시지를 보내세요.');
+      const { text: raw } = await this.callRaw(buildProactivePrompt(ctx), '지금 선제 메시지를 보내세요.');
       const json = extractJsonObject(raw);
       if (json && typeof json.content === 'string' && json.content.trim()) {
         return {
@@ -241,7 +274,7 @@ class ExternalLLMProvider implements LLMProvider {
   async draftCharacter(description: string, worldSlug?: string): Promise<CharacterDraft> {
     const preset = WORLD_PRESETS.find((w) => w.slug === worldSlug) ?? WORLD_PRESETS[WORLD_PRESETS.length - 1];
     try {
-      const raw = await this.callRaw(buildDraftPrompt(description, preset.name), '캐릭터 초안 JSON만 출력하세요.');
+      const { text: raw } = await this.callRaw(buildDraftPrompt(description, preset.name), '캐릭터 초안 JSON만 출력하세요.');
       const json = extractJsonObject(raw);
       if (json && typeof json.name === 'string') {
         return {

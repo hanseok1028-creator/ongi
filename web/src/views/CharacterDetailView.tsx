@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { CharacterDetailResponse } from '@ai-roleplay/shared';
-import { EMOTION_META, MEMORY_TYPE_META, MEMORY_TYPES, SEASON_KEYS, SEASON_LABEL, VOICE_PRESETS } from '@ai-roleplay/shared';
+import type { CharacterDetailResponse, StoryStateView } from '@ai-roleplay/shared';
+import { EMOTION_META, MEMORY_TYPE_META, MEMORY_TYPES, REPORT_REASONS, SEASON_KEYS, SEASON_LABEL, VOICE_PRESETS } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Portrait } from '../components/Avatar';
@@ -33,6 +33,12 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  /* 11단계: 신고/차단 모달 · 9단계: 스토리 진행/엔딩 상태 */
+  const [modal, setModal] = useState<'report' | 'block' | null>(null);
+  const [reportReason, setReportReason] = useState('other');
+  const [reportDetail, setReportDetail] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [storyState, setStoryState] = useState<StoryStateView | null>(null);
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -43,13 +49,67 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
     setLoading(true);
     setError(null);
     try {
-      setDetail(await api.character(characterId));
+      const d = await api.character(characterId);
+      setDetail(d);
+      if (d.stories.length > 0) {
+        try {
+          setStoryState(await api.characterStory(characterId));
+        } catch {
+          setStoryState(null);
+        }
+      } else {
+        setStoryState(null);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
+  };   
+
+  /* 9단계: 스토리 모드 대화 세션을 새로 시작 */
+  const startStoryChat = async () => {
+    if (!detail || busy) return;
+    setBusy(true);
+    try {
+      const conv = await api.createConversation(detail.character.id, { fresh: true, mode: 'story' });
+      onOpenChat(conv.id);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
+
+  /* 11단계: 캐릭터 신고 접수 */
+  const submitReport = async () => {
+    if (!detail || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await api.reportCharacter(detail.character.id, { reason: reportReason, detail: reportDetail.trim() });
+      setModal(null);
+      setReportDetail('');
+      flash('🚩 신고를 접수했어요. 더보기의 안전 점검에서 확인할 수 있어요.');
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  /* 11단계: 캐릭터 차단 — 홈 탐색에서 즉시 숨김 */
+  const confirmBlock = async () => {
+    if (!detail || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await api.blockCharacter(detail.character.id);
+      setModal(null);
+      onBack();
+    } catch (e) {
+      flash((e as Error).message);
+      setActionBusy(false);
+    }
+  };   
 
   useEffect(() => {
     void load();
@@ -212,6 +272,15 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
             <button className="btn btn-secondary" onClick={() => onOpenMemory(c.id)} data-testid="open-memory">
               <IconMemory size={18} />
               기억 관리
+            </button>
+          </div>
+          {/* 11단계: 신고/차단 */}
+          <div className="detail-safety-actions" data-testid="detail-safety-actions">
+            <button className="btn btn-ghost btn-sm" onClick={() => setModal('report')} data-testid="detail-report-btn">
+              🚩 신고
+            </button>
+            <button className="btn btn-ghost btn-sm danger" onClick={() => setModal('block')} data-testid="detail-block-btn">
+              🚫 차단
             </button>
           </div>
           {isOwner && onEditCharacter && (
@@ -550,6 +619,23 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                 <h2 className="section-title">📖 스토리 아크</h2>
                 <span className="badge badge-soft">선택 분기 · 결말 상태</span>
               </div>
+              {/* 9단계: 스토리 모드 시작 · 이 계정의 엔딩 수집 현황 */}
+              <div className="story-mode-cta">
+                <button className="btn btn-secondary btn-sm" onClick={() => void startStoryChat()} disabled={busy} data-testid="start-story-chat">
+                  📖 스토리 모드로 시작
+                </button>
+                <span className="badge badge-accent" data-testid="detail-ending-count">
+                  엔딩 {storyState?.endingCollection.achieved ?? 0}/{storyState?.endingCollection.total ?? 4}
+                  {(storyState?.endingCollection.achieved ?? 0) > 0
+                    ? ` · ${storyState?.endingCollection.items.filter((i) => i.achieved).map((i) => i.emoji).join('')}`
+                    : ''}
+                </span>
+              </div>
+              {storyState && storyState.progress.status === 'active' && storyState.progress.currentChapter > 1 && (
+                <p className="field-hint" style={{ marginBottom: 8 }} data-testid="detail-story-progress">
+                  진행 중: {storyState.progress.currentChapter}장 / {storyState.progress.totalChapters}장 · 진행률 {storyState.chapterProgress}%
+                </p>
+              )}
               {detail.stories.map((s) => (
                 <div className="story-card" key={s.id}>
                   <div className="story-head">
@@ -603,6 +689,73 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
           </p>
         </div>
       </div>
+
+      {/* 11단계: 신고 / 차단 확인 모달 */}
+      {modal && (
+        <div className="sheet-backdrop" onClick={() => !actionBusy && setModal(null)} data-testid="detail-safety-modal">
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            {modal === 'report' ? (
+              <div className="safety-modal" data-testid="report-modal">
+                <div className="sheet-title">🚩 {c.name} 신고</div>
+                <p className="sheet-sub">신고 내용은 내 계정의 안전 점검 기록에 남고 운영 확인에 사용됩니다.</p>
+                <label className="field-label" htmlFor="report-reason">
+                  신고 사유
+                </label>
+                <select
+                  id="report-reason"
+                  className="input"
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  data-testid="report-reason"
+                >
+                  {REPORT_REASONS.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.emoji} {r.label}
+                    </option>
+                  ))}
+                </select>
+                <label className="field-label" htmlFor="report-detail" style={{ marginTop: 8, display: 'block' }}>
+                  자세한 내용 (선택)
+                </label>
+                <textarea
+                  id="report-detail"
+                  className="input"
+                  rows={3}
+                  value={reportDetail}
+                  onChange={(e) => setReportDetail(e.target.value)}
+                  maxLength={500}
+                  placeholder="어떤 부분이 불편했는지 적어 주세요"
+                  data-testid="report-detail"
+                />
+                <div className="modal-actions">
+                  <button className="btn btn-secondary" onClick={() => setModal(null)} disabled={actionBusy}>
+                    취소
+                  </button>
+                  <button className="btn btn-primary" onClick={() => void submitReport()} disabled={actionBusy} data-testid="report-submit">
+                    {actionBusy ? '접수 중…' : '신고 접수'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="safety-modal" data-testid="block-modal">
+                <div className="sheet-title">🚫 {c.name} 차단</div>
+                <p className="sheet-sub">
+                  차단하면 홈 탐색과 내 목록에서 이 캐릭터가 즉시 숨겨집니다. 더보기의 차단 목록에서 언제든 해제할 수 있어요.
+                </p>
+                <div className="modal-actions">
+                  <button className="btn btn-secondary" onClick={() => setModal(null)} disabled={actionBusy}>
+                    취소
+                  </button>
+                  <button className="btn btn-primary" onClick={() => void confirmBlock()} disabled={actionBusy} data-testid="block-confirm">
+                    {actionBusy ? '처리 중…' : '차단하기'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

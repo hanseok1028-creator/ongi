@@ -15,17 +15,21 @@ import type {
   SecretRevealNotice,
   SendMessageResponse,
   StageState,
+  StoryEndingRecord,
+  StoryStateView,
 } from '@ai-roleplay/shared';
 import {
   CHAT_MODES,
   CHAT_MODE_META,
   EMOTION_LABEL,
+  EMOTION_META,
   FORMALITY_MODES,
   FORMALITY_MODE_META,
   MEMORY_HYBRID_WEIGHTS,
   MEMORY_TYPE_META,
   REPLY_LENGTHS,
   REPLY_LENGTH_META,
+  STORY_ENDING_META,
 } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { Avatar } from '../components/Avatar';
@@ -134,6 +138,8 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const [summarySheet, setSummarySheet] = useState<ConversationSummary | null>(null);
   const [secretReveals, setSecretReveals] = useState<SecretRevealNotice[]>([]);
   const [relationUpdates, setRelationUpdates] = useState<RelationUpdateNotice[]>([]);
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [endingSheet, setEndingSheet] = useState<{ ending: StoryEndingRecord; unlocked: boolean } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(focusMessageId ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -214,7 +220,20 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
 
   const applySendResult = useCallback(
     (res: SendMessageResponse) => {
-      setDetail((prev) => (prev ? { ...prev, conversation: res.conversation, stage: res.stage } : prev));
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              conversation: res.conversation,
+              stage: res.stage,
+              story: res.storyState !== undefined ? res.storyState : prev.story,
+            }
+          : prev,
+      );
+      /* 11단계: 안전 필터 차단 안내 */
+      if (res.safety?.blocked) {
+        flash(`🛡️ 안전 안내 (${res.safety.categoryLabel}) — 역할극을 잠시 멈추고 도움을 안내했어요`);
+      }
       /* 7단계: 비밀 공개 / 관계 동적 갱신 알림 칩 */
       const reveals = res.secretReveals ?? [];
       setSecretReveals(reveals);
@@ -461,6 +480,15 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
       try {
         const updated = await api.updateConversation(conversationId, patch);
         setDetail((d) => (d ? { ...d, conversation: updated } : d));
+        /* 9단계: 모드 전환 시 스토리 상태(챕터·선택지)를 즉시 다시 불러온다 */
+        if (patch.mode) {
+          try {
+            const fresh = await api.conversationDetail(conversationId);
+            setDetail((d) => (d ? { ...d, story: fresh.story ?? null, stage: fresh.stage } : d));
+          } catch {
+            /* 스토리 상태 조회 실패는 모드 전환을 막지 않는다 */
+          }
+        }
         flash(message);
       } catch (e) {
         setDetail((d) => (d ? { ...d, conversation: prev } : d));
@@ -469,6 +497,51 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
     },
     [detail, conversationId, flash],
   );
+
+  /* 9단계: 스토리 분기 선택지 클릭 → 진행도·감정·관계·기억 반영 */
+  const chooseStory = useCallback(
+    async (choiceId: string) => {
+      if (!detail || storyBusy || sending) return;
+      setStoryBusy(true);
+      setError(null);
+      try {
+        const res = await api.chooseStory(conversationId, choiceId);
+        setMessages((prev) => [...prev, res.outcomeMessage, res.characterReply]);
+        setEmotions(res.emotions);
+        setRelationUpdates(res.relationUpdates ?? []);
+        setDetail((d) => (d ? { ...d, story: res.storyState, stage: res.stage } : d));
+        const nextChapter = res.storyState.chapter ? `${res.storyState.chapter.chapter}장` : '엔딩 도달';
+        flash(
+          `📖 ${res.choice.emoji} ${res.choice.label} → ${nextChapter} · 진행률 ${res.storyState.chapterProgress}%` +
+            (res.memory ? ' · 기억 저장' : ''),
+        );
+        if (res.ending) {
+          setEndingSheet({ ending: res.ending, unlocked: res.endingUnlocked });
+        }
+        scrollToBottom(true);
+      } catch (e) {
+        flash((e as Error).message);
+      } finally {
+        setStoryBusy(false);
+      }
+    },
+    [conversationId, detail, storyBusy, sending, flash, scrollToBottom],
+  );
+
+  const restartStory = useCallback(async () => {
+    if (storyBusy) return;
+    setStoryBusy(true);
+    try {
+      const state = await api.restartStory(conversationId);
+      setDetail((d) => (d ? { ...d, story: state } : d));
+      setEndingSheet(null);
+      flash('📖 스토리를 1장부터 다시 시작했어요. 다른 선택으로 새로운 엔딩을 모아 보세요.');
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setStoryBusy(false);
+    }
+  }, [conversationId, storyBusy, flash]);
 
   const toggleTyping = () => {
     setTypingEffect((v) => {
@@ -486,6 +559,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const character = detail?.character;
   const world = detail?.world;
   const stage: StageState | undefined = detail?.stage;
+  const story: StoryStateView | null | undefined = detail?.story;
 
   const lastMessage = messages[messages.length - 1];
   const lastCharacterId = useMemo(() => {
@@ -503,12 +577,18 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const playVoice = (m: Message) => {
     if (!character) return;
     const text = m.voiceMeta?.speakText || m.content;
+    /* 9단계: voice_settings 감정별 프로필이 계산된 voiceMeta.speed / pitch 를 기기 Web Speech 파라미터로 실제 반영 */
     const ok = speakText(text, {
       rate: m.voiceMeta?.speed ?? (typeof character.voiceSettings?.rate === 'number' ? character.voiceSettings.rate : 1),
       pitch: m.voiceMeta?.pitch ?? 1,
       voiceName: character.voiceSettings?.voiceName || undefined,
     });
-    flash(ok ? '🔊 기기 음성으로 읽었어요 (브라우저 음성 합성)' : '이 기기에서는 음성 합성을 지원하지 않아요');
+    const meta = m.voiceMeta;
+    flash(
+      ok
+        ? `🔊 기기 음성 재생 · ${meta?.emotionLabel ?? '기본'} · 속도 ${meta?.speed ?? 1}x · 피치 ${meta?.pitch ?? 1}`
+        : '이 기기에서는 음성 합성을 지원하지 않아요',
+    );
   };
 
   const openUsedDrawer = (m: Message) => {
@@ -621,6 +701,11 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const conv = detail.conversation;
   const clock = formatWorldTime(detail.clock.currentTime);
   const topEmo = topEmotionsOf(emotions, 2);
+  const currentEnding: StoryEndingRecord | null =
+    story && story.progress.status === 'completed' && story.progress.endingKey
+      ? story.endings.find((e) => e.endingKey === story.progress.endingKey) ?? story.endings[story.endings.length - 1] ?? null
+      : null;
+  const endingMeta = currentEnding ? STORY_ENDING_META[currentEnding.endingKey] : null;
 
   return (
     <div className="chat-screen" data-testid="chat-view">
@@ -629,7 +714,27 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
           <button className="back-btn" onClick={onBack} aria-label="뒤로" data-testid="chat-back">
             <IconBack size={20} />
           </button>
-          <Avatar name={character.name} imageUrl={character.imageUrl} color={character.color} size={42} />
+          {/* 9단계: 지배 감정에 따라 아바타 테두리·배지가 동적으로 바뀐다 */}
+          <span
+            className={cx('emotion-avatar-ring', stage && 'active')}
+            style={
+              stage
+                ? {
+                    borderColor: stage.dominantEmotionColor,
+                    boxShadow: `0 0 0 3px ${stage.dominantEmotionColor}22, 0 0 14px ${stage.dominantEmotionColor}55`,
+                  }
+                : undefined
+            }
+            data-testid="stage-emotion-ring"
+            data-emotion={stage?.dominantEmotion}
+          >
+            <Avatar name={character.name} imageUrl={character.imageUrl} color={character.color} size={42} />
+            {stage && (
+              <span className="emotion-avatar-dot" style={{ background: stage.dominantEmotionColor }} data-testid="stage-emotion-dot">
+                {stage.dominantEmotionEmoji}
+              </span>
+            )}
+          </span>
           <div className="chat-title">
             <div className="chat-name">
               {character.name}
@@ -654,6 +759,16 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
                   </span>
                 </>
               )}
+              {stage && (
+                <span
+                  className="emotion-badge"
+                  data-testid="stage-dominant-emotion"
+                  style={{ color: stage.dominantEmotionColor, borderColor: `${stage.dominantEmotionColor}55`, background: `${stage.dominantEmotionColor}18` }}
+                  title={`현재 지배 감정 · ${stage.dominantEmotionLabel} ${stage.dominantEmotionValue}`}
+                >
+                  {stage.dominantEmotionEmoji} {stage.dominantEmotionLabel}
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -676,6 +791,100 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
             <IconMemory size={18} />
           </button>
         </header>
+
+        {/* 9단계: 스토리 모드 상단 — 현재 챕터·진행률 바·목표 힌트·분기 선택지·엔딩 기록 */}
+        {conv.mode === 'story' && story && (
+          <div className="story-panel" data-testid="story-panel">
+            <div className="sp-head">
+              <div className="sp-title">📖 {story.story.title}</div>
+              <div className="sp-badges">
+                {story.progress.status === 'completed' ? (
+                  <span className="badge badge-accent" data-testid="story-status-badge">👑 엔딩 완료</span>
+                ) : (
+                  <span className="badge badge-accent" data-testid="story-chapter-badge">
+                    {story.chapter?.chapter ?? story.progress.currentChapter}장 / {story.progress.totalChapters}장
+                  </span>
+                )}
+                <span className="badge badge-soft" data-testid="story-ending-count">
+                  엔딩 {story.endingCollection.achieved}/{story.endingCollection.total}
+                </span>
+              </div>
+            </div>
+            <div className="sp-progress-row">
+              <div
+                className="sp-progress"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={story.chapterProgress}
+                data-testid="story-progress"
+              >
+                <div className="sp-progress-fill" data-testid="story-progress-fill" style={{ width: `${story.chapterProgress}%` }} />
+              </div>
+              <span className="sp-progress-pct" data-testid="story-progress-pct">{story.chapterProgress}%</span>
+            </div>
+            <div className="sp-goal" data-testid="story-goal-hint">🎯 {story.goalHint}</div>
+            {story.chapter && story.progress.status === 'active' && (
+              <>
+                <div className="sp-chapter-line" data-testid="story-chapter-line">
+                  <b>{story.chapter.chapter}장 · {story.chapter.label}</b> — {story.chapter.description}
+                </div>
+                <div className="sp-choices no-scrollbar" data-testid="story-choices">
+                  {story.chapter.choices.map((c) => (
+                    <button
+                      key={c.id}
+                      className={cx('sp-choice', `tone-${c.tone}`)}
+                      onClick={() => void chooseStory(c.id)}
+                      disabled={storyBusy || sending}
+                      data-testid={`story-choice-${c.id}`}
+                      title={c.description}
+                    >
+                      <span className="spc-emoji">{c.emoji}</span>
+                      <span className="spc-label">{c.label}</span>
+                      <span className="spc-desc">{c.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {story.progress.status === 'completed' && currentEnding && endingMeta && (
+              <div className="sp-ending" data-testid="story-ending-summary">
+                <div className="sp-ending-main" style={{ color: endingMeta.color, borderColor: `${endingMeta.color}55` }}>
+                  <span className="spem-emoji">{endingMeta.emoji}</span>
+                  <div>
+                    <b data-testid="story-ending-label">{currentEnding.endingLabel} 달성!</b>
+                    <small>{endingMeta.description}</small>
+                  </div>
+                </div>
+                <div className="sp-ending-items" data-testid="story-ending-collection">
+                  {story.endingCollection.items.map((it) => (
+                    <span
+                      key={it.key}
+                      className={cx('sp-ending-item', it.achieved && 'achieved')}
+                      data-testid={`story-ending-item-${it.key}`}
+                      style={it.achieved ? { borderColor: it.color, color: it.color } : undefined}
+                      title={it.achieved ? it.description : it.conditionHint}
+                    >
+                      {it.achieved ? `${it.emoji} ${it.label}` : `🔒 ${it.label}`}
+                    </span>
+                  ))}
+                </div>
+                <div className="sp-ending-actions">
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setEndingSheet({ ending: currentEnding, unlocked: false })}
+                    data-testid="story-ending-card-open"
+                  >
+                    🏆 엔딩 카드 보기
+                  </button>
+                  <button className="btn btn-primary btn-sm" onClick={() => void restartStory()} disabled={storyBusy} data-testid="story-restart">
+                    🔄 다시 도전
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 5단계: 대화 모드 전환 + 지금 요약하기 */}
         <div className="chat-mode-bar no-scrollbar" data-testid="chat-mode-switch">
@@ -751,6 +960,9 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
             <span className="stage-slot" data-testid="stage-expression">
               <span className="stage-label">표정</span>
               {stage.expressionEmoji} {stage.expressionLabel}
+              <span className="stage-emotion-tag" data-testid="stage-emotion-label" style={{ color: stage.dominantEmotionColor }}>
+                · {stage.dominantEmotionEmoji} {stage.dominantEmotionLabel}
+              </span>
             </span>
             <span className="stage-slot" data-testid="stage-location">
               <span className="stage-label">장소</span>📍 {stage.location}
@@ -850,7 +1062,23 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
                 </div>
               );
             }
+            /* 11단계: 안전 필터가 차단한 턴 — 캐릭터 역할극 대신 안전 안내 카드로 표시 */
+            if (m.engine === 'safety-filter') {
+              return (
+                <div key={m.id} className="msg-row character safety-row" data-testid="msg-safety" data-message-id={m.id}>
+                  <div className="safety-bubble" role="note" aria-label="안전 안내">
+                    {m.content.split('\n').map((line, i) => (
+                      <div key={i} className={i === 0 ? 'safety-title' : 'safety-line'}>
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
             const isLastChar = m.id === lastCharacterId;
+            const msgEmoKey = m.voiceMeta?.emotion ?? stage?.dominantEmotion ?? null;
+            const msgEmoMeta = msgEmoKey ? EMOTION_META[msgEmoKey] : null;
             return (
               <div
                 key={m.id}
@@ -858,14 +1086,31 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
                 data-testid={m.proactive ? 'msg-proactive' : 'msg-character'}
                 data-message-id={m.id}
               >
-                <Avatar
-                  name={character.name}
-                  imageUrl={character.imageUrl}
-                  color={character.color}
-                  size={30}
-                  className="msg-avatar"
-                />
+                {/* 9단계: 메시지 시점의 지배 감정에 따른 아바타 테두리 */}
+                <span
+                  className={cx('msg-avatar-ring', msgEmoMeta && 'active')}
+                  style={msgEmoMeta ? { borderColor: msgEmoMeta.color, boxShadow: `0 0 0 2px ${msgEmoMeta.color}22` } : undefined}
+                  data-testid="msg-avatar-ring"
+                  data-emotion={msgEmoMeta?.key}
+                >
+                  <Avatar
+                    name={character.name}
+                    imageUrl={character.imageUrl}
+                    color={character.color}
+                    size={30}
+                    className="msg-avatar"
+                  />
+                </span>
                 <div className="msg-col">
+                  {msgEmoMeta && (
+                    <span
+                      className="msg-emotion-badge"
+                      data-testid="msg-emotion-badge"
+                      style={{ color: msgEmoMeta.color, borderColor: `${msgEmoMeta.color}55`, background: `${msgEmoMeta.color}18` }}
+                    >
+                      {msgEmoMeta.emoji} {msgEmoMeta.label}
+                    </span>
+                  )}
                   <div className="bubble">
                     {m.proactive && <span className="proactive-tag">✦ 미접속 중 먼저 연락</span>}
                     {m.actionText && <span className="action-text">{m.actionText.replace(/^\*+|\*+$/g, '')}</span>}
@@ -897,8 +1142,17 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
                       </button>
                     )}
                     {m.voiceMeta && (
-                      <button className="meta-chip voice" onClick={() => playVoice(m)} title={m.voiceMeta.tone}>
-                        <IconSpeaker size={12} /> 음성 · {m.voiceMeta.durationSec}초
+                      <button
+                        className="meta-chip voice"
+                        onClick={() => playVoice(m)}
+                        title={`${m.voiceMeta.tone} · ${m.voiceMeta.profileLabel ?? `속도 ${m.voiceMeta.speed}x · 피치 ${m.voiceMeta.pitch}`}`}
+                        data-testid="msg-voice-chip"
+                        data-emotion={m.voiceMeta.emotion}
+                        data-speed={m.voiceMeta.speed}
+                        data-pitch={m.voiceMeta.pitch}
+                      >
+                        <IconSpeaker size={12} /> 음성 · {m.voiceMeta.emotionLabel ?? EMOTION_LABEL[m.voiceMeta.emotion] ?? '기본'} ·{' '}
+                        {m.voiceMeta.speed}x/{m.voiceMeta.pitch}p · {m.voiceMeta.durationSec}초
                       </button>
                     )}
                     <span className="msg-time">{relativeTime(m.createdAt)}</span>
@@ -1077,6 +1331,53 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
       </div>
 
       {toast && <div className="toast">{toast}</div>}
+
+      {/* 9단계: 엔딩 기록 카드 — 엔딩 달성 시/엔딩 카드 보기 버튼으로 열린다 */}
+      {endingSheet && (() => {
+        const em = STORY_ENDING_META[endingSheet.ending.endingKey];
+        return (
+          <div className="sheet-backdrop" onClick={() => setEndingSheet(null)} data-testid="ending-sheet">
+            <div className="sheet ending-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="sheet-handle" />
+              <div className="ending-card" data-testid="ending-card">
+                <div className="ec-emoji" style={{ filter: `drop-shadow(0 0 18px ${em.color}88)` }}>{em.emoji}</div>
+                <div className="ec-kicker">{endingSheet.unlocked ? '🎉 새로운 엔딩 달성!' : '🏆 엔딩 기록 카드'}</div>
+                <div className="ec-title" style={{ color: em.color }} data-testid="ending-label">{endingSheet.ending.endingLabel}</div>
+                <p className="ec-summary">{em.description}</p>
+                <div className="ec-path">
+                  {endingSheet.ending.chapterPath.map((p) => (
+                    <span key={`${p.chapter}-${p.choiceId}`} className="ec-path-step">
+                      {p.chapter}장 · {p.label}
+                    </span>
+                  ))}
+                </div>
+                <div className="ec-collection" data-testid="ending-collection">
+                  {story?.endingCollection.items.map((it) => (
+                    <div
+                      key={it.key}
+                      className={cx('ec-item', it.achieved && 'achieved')}
+                      data-testid={`ending-item-${it.key}`}
+                      style={it.achieved ? { borderColor: it.color, color: it.color } : undefined}
+                    >
+                      <span className="ec-item-emoji">{it.achieved ? it.emoji : '🔒'}</span>
+                      <b>{it.label}</b>
+                      <small>{it.achieved ? '달성' : it.conditionHint}</small>
+                    </div>
+                  ))}
+                </div>
+                <div className="modal-actions">
+                  <button className="btn btn-secondary" onClick={() => setEndingSheet(null)} data-testid="ending-close">
+                    닫기
+                  </button>
+                  <button className="btn btn-primary" onClick={() => void restartStory()} disabled={storyBusy} data-testid="ending-restart">
+                    🔄 다시 도전 (다른 엔딩 모으기)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {summarySheet && (
         <div className="sheet-backdrop" onClick={() => setSummarySheet(null)} data-testid="summary-sheet">

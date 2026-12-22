@@ -1,7 +1,8 @@
 # ZETA — AI 캐릭터 대화 · 자유 역할극 플랫폼
 
-> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)**
-> 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite)
+> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)** + **9단계(음성·표정 연동 · 스토리 분기·멀티 엔딩)** + **10단계(외부 AI 연결 대시보드 · 토큰/비용 관리)** + **11단계(안전·모더레이션 · 공유/신고/차단)** + **12단계(PWA · 모바일 최종 마감 · 배포 패키지)** — **1~12단계 전체 구현 완료**
+> 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite + PWA)
+> 배포 가이드: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** (로컬·Docker·Render·Fly.io·Railway·환경변수·DB 백업)
 
 ![홈 다크모드](screenshots/01-home-dark.png)
 
@@ -17,6 +18,10 @@ npm run dev            # → http://127.0.0.1:5173
 npm run build
 npm start              # → http://127.0.0.1:8787
 
+# Docker (멀티스테이지 · /data 볼륨에 SQLite·업로드 영구 저장)
+docker build -t zeta-ai-roleplay .
+docker run -d -p 8787:8787 -v zeta-data:/data --env-file .env zeta-ai-roleplay
+
 # 그 밖에
 npm run typecheck      # shared · server · web 타입체크
 npm run db:reset       # SQLite 삭제 → 다음 시작 시 시드 재생성
@@ -24,17 +29,25 @@ python3 scripts/verify.py            # 1~2단계 회귀 브라우저 검증 + �
 python3 scripts/verify_stage34.py    # 3~4단계 브라우저 검증 (인증·스튜디오·공유·로그아웃/재로그인)
 python3 scripts/verify_stage56.py    # 5~6단계 브라우저 검증 (모드·감정 뱃지·재응답·요약·타임라인·충돌 해결)
 python3 scripts/verify_stage78.py    # 7~8단계 브라우저 검증 (관계 그래프·비밀 게이트·자율 사건 배너·단체 대화)
+python3 scripts/verify_stage912.py   # 9~12단계 브라우저 검증 (스토리 분기·엔딩 → 엔진/토큰 대시보드 → 안전·신고·차단 → PWA)
 # 백엔드 API 격리 테스트 (테스트용 서버를 따로 띄워 실행)
 #   PORT=8791 DB_PATH=/tmp/zeta.db node --experimental-sqlite server/dist/index.js &
 #   node --experimental-sqlite scripts/test_stage34.mjs http://127.0.0.1:8791 /tmp/zeta.db
 #   node --experimental-sqlite scripts/test_stage56.mjs http://127.0.0.1:8791 /tmp/zeta.db
 #   node --experimental-sqlite scripts/test_stage78.mjs http://127.0.0.1:8791 /tmp/zeta.db
+#   node --experimental-sqlite scripts/test_stage912.mjs http://127.0.0.1:8791 /tmp/zeta.db
 ```
 
 첫 실행 시 SQLite(`server/data/roleplay.db`)에 자동 시드된다: 세계관 10종, 샘플 캐릭터 6명(학원물 2 · 판타지 2 · 로맨스 1 · SF 1), 7종 기억 42개, 18종 감정, 캐릭터 간 관계, 일정, 스토리 아크, 대화 2개(미접속 선제 연락 배지 포함).
 
 ## 이번 범위에서 실제로 되는 것
 
+- **9단계 · 스토리 모드 분기 & 멀티 엔딩**: 기존 `stories`의 챕터·선택 분기를 대화와 실제로 연결했습니다. 스토리 모드 채팅 상단에 **현재 챕터 · 진행률 바 · 목표 힌트 · 엔딩 수집(0/4)** 이 표시되고, 분기 선택지(다정 `warm` / 솔직 `honest` / 마지막 장 `bold` / 거리 두기 `distant`)를 클릭하면 `story_progress(world는 user_id별 분리)` 진행도가 갱신되며 **실제 감정(`emotion_states`) · 관계(`character_relations` + `relation_events`, source=story) · 기억(`memories` event)** 에 반영됩니다. 마지막 장에서 **트루/해피/우정/배드 4종 엔딩**을 판정해 `story_endings`에 기록하고 **엔딩 기록 카드**(달성 경로·컬렉션)를 띄웁니다. `다시 도전`은 진행도만 초기화하고 달성 엔딩은 유지해 멀티 엔딩을 수집할 수 있습니다. API: `GET /api/characters/:id/story`, `POST /api/conversations/:id/story/choose|restart`, `GET /api/story/endings`.
+- **9단계 · 감정별 표정·음성 메타 고도화**: `StageState`에 지배 감정 메타(`dominantEmotion*`, `emotionLabel`)를 추가해 채팅 헤더 아바타 테두리(**emotion ring**)·지배 감정 배지·표정 라벨이 감정에 따라 동적으로 바뀌고, 메시지마다 아바타 테두리·감정 배지가 붙습니다. `voice_settings.emotionProfiles`에 감정별 속도/피치 배율(기본 18종 프로필)을 저장하고 `resolveEmotionVoice()`가 이를 **기기 Web Speech 재생 파라미터(rate/pitch)** 로 실제 반영하며, 음성 칩에 감정 라벨·속도·피치를 표시합니다.
+- **10단계 · AI 엔진 & 토큰 대시보드**: `더보기`에 현재 엔진(로컬 메모리 엔진/OpenAI/Anthropic/Gemini)·공급자 4종 상태·**.env 키 설정 여부(boolean만 — 실제 키 값은 응답·화면에 절대 미노출)** · 로컬↔외부 LLM **전환 시뮬레이션/안내**(키 없으면 안전하게 로컬 유지) 패널을 추가했습니다. 일반 응답·재생성·요약·선제 연락·초안·단체 대화 턴마다 `usage_logs`에 토큰·추정 비용·지연을 기록하고 일/누적 합계·엔진별/종류별·14일 막대·최근 로그를 표시합니다. API: `GET /api/system/engine-status`, `GET /api/system/usage`(본인 `user_id` 범위만), `POST /api/system/engine-simulation`.
+- **11단계 · 안전 · 모더레이션 · 신고/차단**: 규칙 기반 콘텐츠 안전 필터(자해·자살 / 폭력·위협 / 불법·마약 / 위험물, 민감도 low·medium·high, ON/OFF 토글과 변경 이력)가 위험 입력을 감지하면 1:1·단체 대화 모두에서 역할극을 멈추고 **안전 안내 카드**(도움 연락처 109·1577-0199·1388·112·119)를 반환합니다(감정·기억·AI 호출 진행 없음, `safety_logs` 기록). 캐릭터 상세에서 **신고**(`POST /api/characters/:id/report`, 사유 6종)와 **차단**(`POST/DELETE /api/characters/:id/block`)을 지원하며 차단한 캐릭터는 내 홈 탐색·세계관 목록에서 **즉시 숨김**(상세 404 `CHARACTER_BLOCKED`)되고 더보기에서 해제할 수 있습니다. `더보기`의 **안전 점검 요약**(`GET /api/safety/summary` — 내 계정 기준 신고·차단·필터 로그·카테고리 집계·설정 이력)에서 확인합니다.
+- **12단계 · PWA · 배포 패키지**: `web/public/manifest.webmanifest`(standalone·테마 `#07070c`·192/512 PNG 아이콘), `web/public/sw.js`(오프라인 앱 셸 캐시, `/api`·`/uploads`는 미캐시), `web/public/icons/icon-192.png`·`icon-512.png`·`apple-touch-icon.png`, `index.html` 메타태그, 프로덕션 빌드에서 서비스 워커 등록(`web/src/pwa.ts`), `더보기`의 **홈 화면 앱 설치 안내 카드**(SW/manifest/아이콘 상태·설치 프롬프트·Android/iOS 안내). 배포: **멀티스테이지 `Dockerfile`**(build → runtime, `/data` 볼륨, non-root, healthcheck), `.dockerignore`, `.env.example`, **`docs/DEPLOYMENT.md`**(로컬·Docker·Render·Fly.io·Railway·환경변수·DB 백업/복원).
+- **8단계 · 혼합형 시간 · 미접속 자율 사건 · 단체 대화** (요약): 사용자별 격리 세계 시계(`realtime/fast/paused/+시간`), 시간대 일정/장소/기분, 미접속 12세계시간 후 자율 사건 엔진(사건·기억·관계·선제 연락), `부재 중 일어난 일 N건` 배너, 같은 세계관 2~3명 단체 대화(Secret Gate 유지).
 - **7단계 · 독립 캐릭터 관계 심화**: 대화 속 다른 캐릭터 칭찬·험담·갈등·약속 언급과 공동 사건에 따라 `character_relations`의 친밀도·신뢰·갈등이 동적으로 갱신되고, 시드 기본 행(`user_id NULL`)은 보호한 채 **사용자별 오버라이드 행**으로 분리 저장됩니다(`relation_events` 로그 포함). `더보기`의 **관계 그래프 & 비밀 금고**에서 같은 세계관 캐릭터 간 관계선·수치·배지(절친/라이벌/어색/연인 후보/신뢰하는 동료/긴장/지인)·최근 공동 사건 로그·관계 직접 편집/시드 복원을 제공합니다.
 - **7단계 · 비밀 접근 제어(Secret Gate) 심화**: `memories.shared_with` 허용 목록과 `secret_reveals` 공개 로그를 도입했습니다. 다른 캐릭터 시점의 API 응답(`/characters/:id/secrets?viewerCharacterId=`)과 단체 대화 프롬프트·응답 양쪽에서 비밀 원문을 엄격 차단(마스킹)하며, 1:1 대화에서 **직접 질문 + 신뢰도 45 이상** 또는 **키워드 일치 + 신뢰도 50 이상** 조건을 충족하면 `"비밀이 드러났어요!"` 알림 칩과 공개 로그를 남깁니다.
 - **8단계 · 혼합형 시간 시스템 강화**: 세계 시계(`realtime`/`fast`/`paused`/`+시간`)가 **`(user_id, world_id)` 사용자별로 격리**되어 동작합니다(기존 DB는 비파괴 이관). 시간이 흐르면 현재 시간대 일정·장소·시간대 기분(`stage`)이 자동으로 바뀌고 선제 연락이 생성됩니다.
@@ -50,14 +63,33 @@ python3 scripts/verify_stage78.py    # 7~8단계 브라우저 검증 (관계 그
 - **기억 관리**: 7종 필터 · 검색(파이프라인 단계 설명) · 중요 고정(`pinned`) · 잠금(`locked`, 자동 수정/삭제 보호) · 추가/수정/삭제 · 충돌(`conflict_flag`) 표시
 - **제작**: 14필드 직접 제작 폼 · 한 줄 설명으로 **캐릭터 자동 초안**(AI 초안) · 외형/음성 메타 슬롯 · 내 캐릭터 수정/복제/삭제/공유
 - **세계관/더보기**: 내 계정 카드 · 세계관별 독립 공간 전환 · **혼합형 세계 시계**(실시간 ×1 / 가속 ×60 / 정지, +1시간/+6시간/+하루) · 오프라인 사건 로그 · 일정 · 스토리 아크 · **내 계정 범위 JSON 백업/복원** · 엔진 상태
-- **백엔드**: REST API 45여 개, SQLite 15테이블(사용자별 favorites, memories/emotion_states/world_events `user_id`), scrypt+30일 만료 세션 토큰 인증, 이미지 업로드 검증 저장, 공유 코드 조회, 캐릭터 복제, 세계관·사용자 이중 격리. 기존 1단계 DB는 시작 시 비파괴 자동 마이그레이션(스키마 v2)
+- **백엔드**: REST API 87개 핸들러, SQLite 33테이블(`user_id` 격리: memories/emotion_states/world_events/story_progress/story_endings/usage_logs/safety_*/reports/blocked_characters/engine_preferences 등), scrypt+30일 만료 세션 토큰 인증, 이미지 업로드 검증 저장, 공유 코드 조회, 캐릭터 복제, 세계관·사용자 이중 격리. 기존 DB는 시작 시 비파괴 자동 마이그레이션(스키마 v5)
+
+## 최종 1~12단계 완성 체크리스트
+
+| 단계 | 내용 | 상태 | 실제 동작 vs 외부 의존 |
+|---|---|---|---|
+| 1 | 아키텍처 · 모노레포 · SQLite 스키마 | ✅ | 구현·검증 완료 |
+| 2 | 모바일 우선 다크모드 UI | ✅ | 구현·검증 완료(390×844 · PC 1280×800) |
+| 3 | 회원가입/로그인 · 사용자별 데이터 격리 | ✅ | scrypt + 30일 세션 · 전 데이터 `user_id` 격리 |
+| 4 | 캐릭터 스튜디오(14필드·이미지·표정·복장·음성·공유) | ✅ | 업로드/공유/복제 로컬 동작 · 외부 이미지 생성 API는 미연결 |
+| 5 | AI 대화 시스템(모드·리치 렌더·재응답·편집·분기·SSE) | ✅ | 로컬 엔진 end-to-end · 외부 LLM은 키 필요 |
+| 6 | 장기 기억(하이브리드 검색·요약·충돌·타임라인·내보내기) | ✅ | BM25+로컬 임베딩 결정적 동작 |
+| 7 | 독립 캐릭터 관계 · Secret Gate | ✅ | 관계 동적 갱신/오버라이드/비밀 차단·공개 로그 |
+| 8 | 혼합형 시간 · 미접속 자율 사건 · 단체 대화 | ✅ | 사용자별 시계·자율 사건·단체방 + Secret Gate |
+| 9 | 음성·표정 연동 · 스토리 분기/멀티 엔딩 | ✅ | 챕터·진행률·분기 선택→감정/관계/기억 반영 · 엔딩 4종/컬렉션/재도전 · Web Speech 파라미터 반영 |
+| 10 | AI 엔진·토큰/비용 대시보드 | ✅ | 엔진 상태·키 boolean·전환 시뮬레이션·`usage_logs`/합계/격리 · 외부 LLM 실제 호출은 키 필요(미검증) |
+| 11 | 안전·모더레이션·신고/차단 | ✅ | 규칙 기반 필터·민감도/토글·이력·신고·차단/해제·안전 요약 · 외부 모더레이션 API는 미연결 |
+| 12 | PWA · 모바일 최종 마감 · 배포 패키지 | ✅ | manifest·SW·아이콘·설치 카드·Dockerfile·DEPLOYMENT.md · 실제 클라우드 배포/도커 빌드는 외부 환경 필요 |
+
+> **솔직한 구분**: 위 1~12단계는 이 환경에서 **로컬 메모리 엔진 + 로컬 SQLite + 실제 브라우저 Playwright + API 테스트**로 end-to-end 검증했습니다. 다만 **외부 LLM 실제 호출(OpenAI/Anthropic/Gemini)**, **외부 이미지/TTS API**, **실제 Render/Fly.io/Railway 배포·Docker 데몬 빌드**는 키/클라우드 계정이 없어 실행하지 못했고, 어댑터·Dockerfile·문서·로컬 런타임 스테이지 검증까지만 마쳤습니다.
 
 ## AI 엔진 — 솔직한 현재 상태
 
 | 모드 | 조건 | 동작 |
 |---|---|---|
-| **로컬 메모리 엔진 (기본)** | 외부 키 없음 | 규칙 기반·결정적 시뮬레이션. 대화(모드·길이·말투별)·기억 자동 추출·하이브리드 검색(BM25+로컬 임베딩)·감정 누적·선택지·캐릭터 초안·선제 연락·대화 요약·SSE 청크 타이핑이 **즉시 end-to-end** 동작. UI에 항상 "로컬 메모리 엔진"으로 표시. |
-| **외부 LLM (선택)** | `.env` 의 `AI_API_KEY` | OpenAI / Anthropic / Gemini 어댑터가 동일한 `LLMProvider` 인터페이스로 응답 생성·대화 요약. 모드/길이/말투 지시문과 `thought`(속마음) 필드가 시스템 프롬프트·JSON 스키마에 반영. 실패 시 로컬 엔진으로 자동 폴백. |
+| **로컬 메모리 엔진 (기본)** | 외부 키 없음 | 규칙 기반·결정적 시뮬레이션. 대화(모드·길이·말투별)·기억 자동 추출·하이브리드 검색(BM25+로컬 임베딩)·감정 누적·선택지·캐릭터 초안·선제 연락·대화 요약·스토리 분기/엔딩·안전 필터·SSE 청크 타이핑이 **즉시 end-to-end** 동작. UI에 항상 "로컬 메모리 엔진"으로 표시되며 토큰/비용은 0원으로 기록. |
+| **외부 LLM (선택)** | `.env` 의 `AI_API_KEY`(또는 공급자 전용 키) + `AI_PROVIDER` | OpenAI / Anthropic / Gemini 어댑터가 동일한 `LLMProvider` 인터페이스로 응답 생성·대화 요약. 응답의 실제 토큰 usage를 `usage_logs`에 우선 반영. 모드/길이/말투 지시문과 `thought`(속마음) 필드가 시스템 프롬프트·JSON 스키마에 반영. 실패 시 로컬 엔진으로 자동 폴백. **키가 없으면 대시보드에서 전환 시뮬레이션만 제공하고 로컬을 유지.** |
 
 ```dotenv
 # .env (서버 전용 · 절대 커밋/프론트 노출 금지 — .env.example 참고)
@@ -85,21 +117,23 @@ AI_MODEL=gpt-4.1-mini
 | ![계정](screenshots/08-account-profile.png) 로그인된 내 계정 · 데이터 분리 상태 | ![모드·감정](screenshots/09-chat-modes-emotion.png) 대화 모드 · 감정 델타 뱃지 · 역할극 리치 버블 (5단계) |
 | ![타임라인](screenshots/10-memory-timeline.png) 기억 타임라인 뷰 (6단계) | ![충돌](screenshots/11-memory-conflicts.png) 기억 충돌 검토·해결 (6단계) |
 | ![관계·비밀](screenshots/12-relations-secrets.png) 관계 그래프·비밀 접근 제어 (7단계) | ![자율 사건](screenshots/13-offline-events.png) 부재 중 일어난 일 배너 (8단계) |
-| ![단체 대화](screenshots/14-group-chat.png) 같은 세계관 단체 대화 (8단계) | |
+| ![단체 대화](screenshots/14-group-chat.png) 같은 세계관 단체 대화 (8단계) | ![스토리·엔딩](screenshots/15-story-branch-ending.png) 스토리 챕터/분기/엔딩 카드 (9단계) |
+| ![엔진·토큰](screenshots/16-engine-usage-dashboard.png) AI 엔진·토큰 대시보드 (10단계) | ![안전·PWA](screenshots/17-safety-pwa-more.png) 안전/신고/차단 + PWA 설치 카드 (11~12단계) |
 
 추가: `03b-memory-extracted-drawer.png`, `03c-memory-used-drawer.png`, `02b-character-emotions.png`.
 
-검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계 + **7~8단계**) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목** + **7~8단계 API 테스트 68개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0 · 기존 v3 DB→v4 비파괴 마이그레이션 확인.
+검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계 + 7~8단계 + **9~12단계**) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목** + **7~8단계 API 테스트 68개 항목** + **9~12단계 API 테스트 73개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0 · 기존 v3 DB→v4, **v4 DB→v5 비파괴 마이그레이션 확인**.
 
 ## 디렉터리
 
 ```
-shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · 세계관 · 관계 · 스토리 · API)
-server/   Express 5 + TypeScript + node:sqlite (routes · services · ai · seed · db · uploads/)
-web/      React 19 + TypeScript + Vite (views · components/AuthModal · auth.tsx · styles.css · public/characters)
-docs/     ARCHITECTURE.md
-scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs
-screenshots/
+shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · 세계관 · 관계 · 스토리/엔딩 · 음성 프로필 · 사용량/엔진 · 안전/신고/차단 · API)
+server/   Express 5 + TypeScript + node:sqlite (routes · services/story·usage·safety·chat·relations·secrets·autonomous·groups · ai · seed · db · uploads/)
+web/      React 19 + TypeScript + Vite + PWA (views · components · pwa.ts · auth.tsx · styles.css · public/characters · public/icons · public/manifest.webmanifest · public/sw.js)
+docs/     ARCHITECTURE.md · DEPLOYMENT.md
+scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · verify_stage912.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs · test_stage912.mjs
+screenshots/  (01~17)
+Dockerfile · .dockerignore · .env.example
 ```
 
 > 기존 `REAL LIFE` 프로젝트는 손대지 않았다. 이 프로젝트는 `/workspace/ai-roleplay` 에 독립적으로 존재한다.

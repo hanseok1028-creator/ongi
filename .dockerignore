@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+**/dist
+server/data
+server/uploads
+.tmp-test
+.git
+.gitignore
+screenshots
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.db-wal
+*.db-shm

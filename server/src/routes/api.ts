@@ -62,6 +62,20 @@ import {
   type SecretGateOverview,
   type SecretRevealLog,
   type WorldRelationsResponse,
+  type EngineStatusResponse,
+  type EngineSimulationResponse,
+  type UsageResponse,
+  type StoryStateView,
+  type StoryChooseResponse,
+  type StoryEndingsResponse,
+  type SafetySettingsResponse,
+  type SafetySettingsPatch,
+  type SafetySummaryResponse,
+  type SafetyLog,
+  type ReportCreateResponse,
+  type ReportsListResponse,
+  type BlockCharacterResponse,
+  type BlockedListResponse,
 } from '@ai-roleplay/shared';
 import { db, transaction, countRows, makeShareCode } from '../db.js';
 import { LOCAL_USER_ID, MAX_IMAGE_BYTES, SESSION_TTL_DAYS, UPLOADS_DIR } from '../config.js';
@@ -122,6 +136,30 @@ import {
   sendGroupMessage,
   updateGroup,
 } from '../services/groups.js';
+import {
+  chooseStoryBranch,
+  getStoryStateForCharacter,
+  listEndingsForUser,
+  restartStory,
+} from '../services/story.js';
+import {
+  getEngineStatus,
+  getUsageSummary,
+  simulateEngine,
+} from '../services/usage.js';
+import {
+  blockCharacter,
+  blockedIdsFor,
+  getSafetySettingsResponse,
+  getSafetySummary,
+  isBlocked,
+  listBlocked,
+  listReports,
+  reportCharacter,
+  safetyLogsFor,
+  unblockCharacter,
+  updateSafetySettings,
+} from '../services/safety.js';
 import {
   countsByType,
   getEmotionState,
@@ -364,11 +402,15 @@ api.post('/worlds', (req, res) => {
   return res.status(201).json(worldWithCount(rowToWorld(row as Record<string, unknown>), userId));
 });
 
-/* 사용자에게 접근 가능한 캐릭터 행만 조회 */
+/* 사용자에게 접근 가능한 캐릭터 행만 조회 (11단계: 이 사용자가 차단한 캐릭터는 제외) */
 function accessibleCharacterRows(worldId: string, userId: string): Record<string, unknown>[] {
   return db
-    .prepare('SELECT * FROM characters WHERE world_id = ? AND (is_public = 1 OR owner_id = ?) ORDER BY recommend_score DESC')
-    .all(worldId, userId) as Record<string, unknown>[];
+    .prepare(
+      `SELECT * FROM characters WHERE world_id = ? AND (is_public = 1 OR owner_id = ?)
+       AND id NOT IN (SELECT character_id FROM blocked_characters WHERE user_id = ?)
+       ORDER BY recommend_score DESC`,
+    )
+    .all(worldId, userId, userId) as Record<string, unknown>[];
 }
 
 api.get('/worlds/:idOrSlug', wrap(async (req, res) => {
@@ -491,6 +533,169 @@ api.post('/offline-summary/ack', (req, res) => {
   const payload: OfflineSummaryResponse = ackAllOffline(userId);
   return res.json(payload);
 });
+
+/* ────────────────────────────────────────────────────────────
+ * 10단계: AI 엔진 상태 · 토큰/비용 사용량 대시보드
+ * · 키는 "설정 여부" boolean 만 반환 — 실제 키 값은 절대 응답에 포함하지 않는다.
+ * · 사용량은 본인 user_id 범위만 조회한다.
+ * ──────────────────────────────────────────────────────────── */
+api.get('/system/engine-status', (req, res) => {
+  const userId = getUserId(req);
+  const payload: EngineStatusResponse = getEngineStatus(userId);
+  return res.json(payload);
+});
+
+api.get('/system/usage', (req, res) => {
+  const userId = getUserId(req);
+  const payload: UsageResponse = getUsageSummary(userId);
+  return res.json(payload);
+});
+
+api.post('/system/engine-simulation', (req, res) => {
+  const userId = getUserId(req);
+  const engine = String((req.body ?? {}).engine ?? '');
+  try {
+    const payload: EngineSimulationResponse = simulateEngine(userId, engine);
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+/* ────────────────────────────────────────────────────────────
+ * 9단계: 스토리 모드 진행 · 분기 선택 · 멀티 엔딩 (user_id 별 분리)
+ * ──────────────────────────────────────────────────────────── */
+api.get('/characters/:id/story', (req, res) => {
+  const userId = getUserId(req);
+  const ch = characterRow(String(req.params.id));
+  if (!ch || !characterAccessible(userId, ch)) return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
+  const { conversationId, storyId } = req.query as { conversationId?: string; storyId?: string };
+  try {
+    const state: StoryStateView | null = getStoryStateForCharacter(ch.id, userId, {
+      conversationId: conversationId || undefined,
+      storyId: storyId || undefined,
+      create: true,
+    });
+    if (!state) return res.status(404).json({ error: '이 캐릭터에는 스토리가 없습니다.' });
+    return res.json(state);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.get('/story/endings', (req, res) => {
+  const userId = getUserId(req);
+  const { characterId, storyId } = req.query as { characterId?: string; storyId?: string };
+  const payload: StoryEndingsResponse = listEndingsForUser(userId, { characterId, storyId });
+  return res.json(payload);
+});
+
+api.post('/conversations/:id/story/choose', (req, res) => {
+  const userId = getUserId(req);
+  const choiceId = String((req.body ?? {}).choiceId ?? '').trim();
+  if (!choiceId) return res.status(400).json({ error: 'choiceId가 필요합니다.' });
+  try {
+    const payload: StoryChooseResponse = chooseStoryBranch(String(req.params.id), userId, choiceId);
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.post('/conversations/:id/story/restart', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    const state: StoryStateView = restartStory(String(req.params.id), userId);
+    return res.json(state);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+/* ────────────────────────────────────────────────────────────
+ * 11단계: 안전 필터 설정 · 신고 · 차단 · 안전 점검 요약 (내 계정 기준)
+ * ──────────────────────────────────────────────────────────── */
+api.get('/safety/settings', (req, res) => {
+  const userId = getUserId(req);
+  const payload: SafetySettingsResponse = getSafetySettingsResponse(userId);
+  return res.json(payload);
+});
+
+api.patch('/safety/settings', (req, res) => {
+  const userId = getUserId(req);
+  const b = (req.body ?? {}) as SafetySettingsPatch & Record<string, unknown>;
+  try {
+    const payload = updateSafetySettings(userId, {
+      filterEnabled: b.filterEnabled === undefined ? undefined : !!b.filterEnabled,
+      sensitivity: b.sensitivity === undefined ? undefined : (String(b.sensitivity) as SafetySettingsPatch['sensitivity']),
+    });
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.get('/safety/summary', (req, res) => {
+  const userId = getUserId(req);
+  const payload: SafetySummaryResponse = getSafetySummary(userId);
+  return res.json(payload);
+});
+
+api.get('/safety/logs', (req, res) => {
+  const userId = getUserId(req);
+  const limit = Math.max(1, Math.min(200, Number((req.query as { limit?: string }).limit ?? 50)));
+  const logs: SafetyLog[] = safetyLogsFor(userId, limit);
+  return res.json({ logs, total: logs.length });
+});
+
+api.post('/characters/:id/report', (req, res) => {
+  const userId = getUserId(req);
+  const b = (req.body ?? {}) as { reason?: unknown; detail?: unknown };
+  try {
+    const payload: ReportCreateResponse = reportCharacter(userId, String(req.params.id), b);
+    return res.status(201).json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.get('/reports', (req, res) => {
+  const userId = getUserId(req);
+  const payload: ReportsListResponse = listReports(userId);
+  return res.json(payload);
+});
+
+api.post('/characters/:id/block', (req, res) => {
+  const userId = getUserId(req);
+  try {
+    const payload: BlockCharacterResponse = blockCharacter(userId, String(req.params.id));
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.delete('/characters/:id/block', (req, res) => {
+  const userId = getUserId(req);
+  const payload: BlockCharacterResponse = unblockCharacter(userId, String(req.params.id));
+  return res.json(payload);
+});
+
+api.get('/blocked-characters', (req, res) => {
+  const userId = getUserId(req);
+  const payload: BlockedListResponse = listBlocked(userId);
+  return res.json(payload);
+});
+
+/* 목록을 만들 때 쓰는 헬퍼 — 외부에서 blockedIdsFor 를 활용할 수 있게 유지 */
+void blockedIdsFor;
 
 /* 7단계: 비밀 공개 로그 / 캐릭터별 비밀(다른 캐릭터 시점에서는 차단) */
 api.get('/secret-reveals', (req, res) => {
@@ -641,6 +846,9 @@ api.get('/characters', (req, res) => {
   const userId = getUserId(req);
   let sql = 'SELECT * FROM characters WHERE 1=1';
   const params: (string | number)[] = [];
+  /* 11단계: 내가 차단한 캐릭터는 홈 탐색·목록에서 즉시 숨김 (다른 사용자에게는 영향 없음) */
+  sql += ' AND id NOT IN (SELECT character_id FROM blocked_characters WHERE user_id = ?)';
+  params.push(userId);
   if (mine === '1' || mine === 'true') {
     sql += ' AND owner_id = ?';
     params.push(userId);
@@ -687,7 +895,23 @@ api.post('/characters/draft', wrap(async (req, res) => {
   const description = String(b.description ?? '').trim();
   if (description.length < 3) return res.status(400).json({ error: '캐릭터 설명을 조금 더 적어 주세요 (3자 이상).' });
   const provider = getProvider();
+  const draftStartMs = Date.now();
   const draft: CharacterDraft = await provider.draftCharacter(description.slice(0, 500), b.worldSlug);
+  try {
+    // 10단계: 초안 생성도 사용량 로그에 기록
+    const { logUsage } = await import('../services/usage.js');
+    logUsage({
+      userId: getUserId(req),
+      kind: 'draft',
+      engine: provider.kind,
+      model: provider.model,
+      promptText: description,
+      completionText: JSON.stringify(draft),
+      latencyMs: Date.now() - draftStartMs,
+    });
+  } catch {
+    /* 사용량 로그 실패는 초안 응답을 막지 않는다 */
+  }
   return res.json(draft);
 }));
 
@@ -715,6 +939,10 @@ api.get('/characters/:id', wrap(async (req, res) => {
   const ch = characterRow(id);
   if (!ch || !characterAccessible(userId, ch)) {
     return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
+  }
+  /* 11단계: 차단한 캐릭터 상세는 숨김 (차단 해제 시 다시 접근) */
+  if (isBlocked(userId, id)) {
+    return res.status(404).json({ error: '차단한 캐릭터입니다. 더보기의 차단 목록에서 해제하면 다시 볼 수 있어요.', code: 'CHARACTER_BLOCKED' });
   }
   const world = worldOf(ch);
   if (!worldAccessible(world, userId) && ch.ownerId !== userId) {
@@ -1721,6 +1949,15 @@ const BACKUP_TABLES = [
   'group_members',
   'group_messages',
   'user_presence',
+  'story_progress',
+  'story_endings',
+  'usage_logs',
+  'engine_preferences',
+  'safety_logs',
+  'safety_settings',
+  'safety_setting_history',
+  'reports',
+  'blocked_characters',
 ] as const;
 
 api.get('/backup', (req, res) => {
@@ -1777,6 +2014,16 @@ api.get('/backup', (req, res) => {
     .prepare(`SELECT * FROM conversation_summaries WHERE user_id = ?`)
     .all(userId) as Record<string, unknown>[];
   data.memory_conflicts = db.prepare(`SELECT * FROM memory_conflicts WHERE user_id = ?`).all(userId) as Record<string, unknown>[];
+  /* 9~11단계: 스토리 진행/엔딩 · 사용량 · 안전/신고/차단도 내 계정 범위만 백업 */
+  data.story_progress = db.prepare('SELECT * FROM story_progress WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.story_endings = db.prepare('SELECT * FROM story_endings WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.usage_logs = db.prepare('SELECT * FROM usage_logs WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.engine_preferences = db.prepare('SELECT * FROM engine_preferences WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.safety_logs = db.prepare('SELECT * FROM safety_logs WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.safety_settings = db.prepare('SELECT * FROM safety_settings WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.safety_setting_history = db.prepare('SELECT * FROM safety_setting_history WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.reports = db.prepare('SELECT * FROM reports WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+  data.blocked_characters = db.prepare('SELECT * FROM blocked_characters WHERE user_id = ?').all(userId) as Record<string, unknown>[];
 
   const payload: BackupPayload = {
     format: 'ai-roleplay-backup',
@@ -1805,6 +2052,15 @@ api.post('/backup/restore', (req, res) => {
   try {
     transaction(() => {
       /* 1) 현재 사용자의 기존 데이터만 삭제 (다른 사용자 데이터는 보존) */
+      db.prepare('DELETE FROM story_progress WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM story_endings WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM usage_logs WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM engine_preferences WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM safety_logs WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM safety_settings WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM safety_setting_history WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM reports WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM blocked_characters WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM group_messages WHERE group_id IN (SELECT id FROM group_conversations WHERE user_id = ?)').run(userId);
       db.prepare('DELETE FROM group_members WHERE group_id IN (SELECT id FROM group_conversations WHERE user_id = ?)').run(userId);
       db.prepare('DELETE FROM group_conversations WHERE user_id = ?').run(userId);
@@ -1837,6 +2093,15 @@ api.post('/backup/restore', (req, res) => {
         group_conversations: { user_id: userId },
         world_clock: { user_id: userId },
         user_presence: { user_id: userId },
+        story_progress: { user_id: userId },
+        story_endings: { user_id: userId },
+        usage_logs: { user_id: userId },
+        engine_preferences: { user_id: userId },
+        safety_logs: { user_id: userId },
+        safety_settings: { user_id: userId },
+        safety_setting_history: { user_id: userId },
+        reports: { user_id: userId },
+        blocked_characters: { user_id: userId },
       };
 
       for (const t of BACKUP_TABLES) {
