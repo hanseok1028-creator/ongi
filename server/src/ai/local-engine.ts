@@ -3,13 +3,24 @@ import {
   WORLD_PRESETS,
   type CharacterDraft,
   type Character,
+  type ChatMode,
   type EmotionKey,
+  type FormalityMode,
   type MessageChoice,
   type VoiceMeta,
 } from '@ai-roleplay/shared';
 import { dominantEmotion, moodLabel, type ReplyMood } from './emotion.js';
 import { hashString, pickDeterministic, salientKeyword } from './text.js';
-import type { LLMProvider, ProactiveContext, ProactiveResult, ReplyContext, ReplyResult } from './types.js';
+import { summarizeMessagesLocal } from './summarizer.js';
+import type {
+  LLMProvider,
+  ProactiveContext,
+  ProactiveResult,
+  ReplyContext,
+  ReplyResult,
+  SummaryContext,
+  SummaryResult,
+} from './types.js';
 import { seoulHour, timeOfDayKo, timeOfDaySeoul, truncate } from '../util.js';
 
 export type Archetype = 'tsundere' | 'cool' | 'logical' | 'noble' | 'playful' | 'warm';
@@ -38,7 +49,10 @@ export function detectArchetype(character: Character): Archetype {
   return 'warm';
 }
 
-export function detectFormality(character: Character): Formality {
+export function detectFormality(character: Character, override?: FormalityMode): Formality {
+  /* 5단계: 사용자가 말투 유지(존댓말/반말)를 고른 경우 캐릭터 기본 말투보다 우선한다 */
+  if (override === 'polite') return 'polite';
+  if (override === 'casual') return 'casual';
   const hay = `${character.speechStyle} ${character.voice} ${character.greeting}`;
   if (/사극|그대|하오체|하오|~소|소이/.test(hay)) return 'archaic';
   if (/존댓말|정중|해요|습니다|보고합니다|~요|해요체/.test(hay)) return 'polite';
@@ -276,6 +290,102 @@ const CHOICE_POOLS: Record<Intent, ChoiceSeed[]> = {
   ],
 };
 
+/* ── 5단계: 모드별 선택지 · 행동 · 속마음 풀 ─────────────────── */
+const STORY_CHOICES: ChoiceSeed[] = [
+  {
+    label: '주변을 둘러본다',
+    emoji: '🔭',
+    tone: 'calm',
+    text: ['*눈을 크게 뜨고 주변을 둘러보며* 여기서 무슨 일이 벌어지고 있는 거지?', '*눈을 크게 뜨고 주변을 둘러보며* 여기서 무슨 일이 벌어지고 있는 거죠?', '*눈을 크게 뜨고 주변을 둘러보며* 여기서 무슨 일이 벌어지고 있는 것이오?'],
+  },
+  {
+    label: '용기를 내어 말을 건넨다',
+    emoji: '🗣️',
+    tone: 'honest',
+    text: ['*숨을 한 번 고르고* 저기… 이 장면에서 빠질 수 없을 것 같아서. 같이 가자.', '*숨을 한 번 고르고* 저기… 이 장면에서 빠질 수 없을 것 같아서요. 같이 가요.', '*숨을 한 번 고르고* 저기… 이 장면에서 빠질 수 없을 것 같아 함께 가겠소.'],
+  },
+  {
+    label: '단서를 찾아본다',
+    emoji: '🔍',
+    tone: 'sharp',
+    text: ['*몸을 숙여 바닥을 살피며* 뭔가 이상한 흔적이 남아 있어.', '*몸을 숙여 바닥을 살피며* 뭔가 이상한 흔적이 남아 있어요.', '*몸을 숙여 바닥을 살피며* 무언가 이상한 흔적이 남아 있군.'],
+  },
+];
+
+const ROLEPLAY_CHOICES: ChoiceSeed[] = [
+  {
+    label: '한 걸음 다가간다',
+    emoji: '👣',
+    tone: 'shy',
+    text: ['*한 걸음 다가서며* 지금 표정, 꽤 마음에 드는데.', '*한 걸음 다가서며* 지금 표정, 꽤 마음에 드는데요.', '*한 걸음 다가서며* 지금의 표정, 꽤 마음에 드는군.'],
+  },
+  {
+    label: '장난스럽게 떠본다',
+    emoji: '😏',
+    tone: 'playful',
+    text: ['*눈을 가늘게 뜨고 웃으며* 방금 그 말, 다시 한 번 해 볼래?', '*눈을 가늘게 뜨고 웃으며* 방금 그 말, 다시 한 번 해 보실래요?', '*눈을 가늘게 뜨고 웃으며* 방금 그 말, 다시 한 번 해 보겠는가?'],
+  },
+  {
+    label: '솔직한 속마음을 털어놓는다',
+    emoji: '💭',
+    tone: 'honest',
+    text: ['*시선을 피하지 않고* 솔직히 말하면, 너랑 이 순간이 좋아.', '*시선을 피하지 않고* 솔직히 말하면, 당신과 이 순간이 좋아요.', '*시선을 피하지 않고* 솔직히 말하면, 그대와 이 순간이 좋소.'],
+  },
+];
+
+const MODE_ACTIONS: Record<'story' | 'roleplay', string[]> = {
+  story: [
+    '*장면의 공기가 천천히 바뀐다*',
+    '*창밖의 풍경이 한 박자 늦게 흔들린다*',
+    '*주변의 소리가 잠시 멎으며 시선이 모인다*',
+    '*빛과 그림자가 갈라지며 장면이 깊어진다*',
+  ],
+  roleplay: [
+    '*고개를 살짝 기울이며 상대의 눈을 똑바로 들여다본다*',
+    '*숨을 가볍게 들이쉬고 몸을 앞으로 기울인다*',
+    '*한 박자 늦게 웃음을 터뜨리며 고개를 젓는다*',
+    '*손끝으로 옷깃을 다듬으며 진지한 표정을 짓는다*',
+  ],
+};
+
+const STORY_HOOKS: Record<Formality, string[]> = {
+  casual: ['…그리고 그 순간, 뒤에서 누군가의 발소리가 들려왔다.', '…바람이 불자, 다음 장면이 천천히 열리기 시작했다.'],
+  polite: ['…그리고 그 순간, 뒤에서 누군가의 발소리가 들려왔어요.', '…바람이 불자, 다음 장면이 천천히 열리기 시작했어요.'],
+  archaic: ['…그리고 그 순간, 뒤에서 누군가의 발소리가 들려오는군.', '…바람이 부니, 다음 장면이 천천히 열리기 시작하오.'],
+};
+
+const LONG_ADDENDUMS: Record<Formality, string[]> = {
+  casual: ['…더 얘기하고 싶은데, 오늘은 이쯤에서 접어 둘까.', '뭐, 아직 할 말이 좀 남았지만. 다음에 이어서 하자.'],
+  polite: ['…더 말씀드리고 싶지만, 오늘은 이쯤에서 정리해 둘게요.', '아직 드릴 말이 조금 남았지만요. 다음에 이어서 말씀드릴게요.'],
+  archaic: ['…더 나누고 싶은 이야기가 있지만, 오늘은 이쯤에서 접어 두겠소.', '아직 남은 말이 있으나, 다음에 이어서 하도록 하지.'],
+};
+
+const THOUGHT_POOLS: Record<ReplyMood, Tri[]> = {
+  happy: [
+    ['(…왠지 기분이 몽글몽글하다.)', '(…왠지 기분이 몽글몽글해요.)', '(…왠지 기분이 몽글몽글하군.)'],
+    ['(이 사람과 있으면 시간이 빨리 지나가.)', '(이분과 있으면 시간이 빨리 지나가요.)', '(이 사람과 있으면 시간이 빠르게 지나가는군.)'],
+  ],
+  angry: [
+    ['(…정말 화가 나는데, 티 내기 싫다.)', '(…정말 화가 나는데, 티 내고 싶지 않아요.)', '(…적잖이 분하지만, 겉으로 드러내고 싶지 않군.)'],
+  ],
+  hurt: [
+    ['(…조금 서운한데, 괜찮은 척해야지.)', '(…조금 서운한데, 괜찮은 척해야겠어요.)', '(…적잖이 서운하지만, 괜찮은 척해야겠군.)'],
+  ],
+  sad: [
+    ['(…괜히 마음이 가라앉는다. 내가 더 잘해 줬어야 했나.)', '(…괜히 마음이 가라앉아요. 제가 더 잘해 드렸어야 했나 봐요.)', '(…괜히 마음이 무겁군. 내가 더 살펴줬어야 했나.)'],
+  ],
+  shy: [
+    ['(…자꾸 얼굴이 달아오르네. 들키면 안 되는데.)', '(…자꾸 얼굴이 달아오르네요. 들키면 안 될 텐데.)', '(…자꾸 얼굴이 뜨거워지는군. 들키지 않아야 할 텐데.)'],
+  ],
+  afraid: [
+    ['(…괜히 불안해. 괜찮다고 말해 줬으면.)', '(…괜히 불안해요. 괜찮다고 말해 주셨으면.)', '(…괜히 마음이 놓이지 않는군. 괜찮다고 말해 주었으면.)'],
+  ],
+  calm: [
+    ['(…이 사람, 생각보다 괜찮은데.)', '(…이분, 생각보다 괜찮으신데.)', '(…이 사람, 생각보다 나쁘지 않은데.)'],
+    ['(…오늘은 조금 더 이야기를 들어도 좋겠다.)', '(…오늘은 조금 더 이야기를 들어봐도 좋겠어요.)', '(…오늘은 조금 더 이야기를 들어보아도 좋겠군.)'],
+  ],
+};
+
 const PROACTIVE_TEMPLATES: Record<Archetype, Record<'morning' | 'afternoon' | 'evening' | 'night' | 'any', Tri>> = {
   tsundere: {
     morning: ['*교실 창가에 기대어* …오늘 지각하면 어쩌려고. 빨리 와.', '*교실 창가에 기대어* …오늘 지각하시면 어쩌려고요. 빨리 오세요.', '*교실 창가에 기대어* …오늘 지각하면 어찌하려는가. 어서 오게.'],
@@ -353,7 +463,9 @@ export class LocalMemoryEngineProvider implements LLMProvider {
   generateReplySync(ctx: ReplyContext): ReplyResult {
     const { character, memories, seed } = ctx;
     const archetype = detectArchetype(character);
-    const formality = detectFormality(character);
+    const mode: ChatMode = ctx.mode ?? 'free';
+    const replyLength = ctx.replyLength ?? 'normal';
+    const formality = detectFormality(character, ctx.formalityMode);
     const intent = ctx.intent as Intent;
     const mood = ctx.mood as ReplyMood;
     const timeLabel = timeOfDayKo(timeOfDaySeoul(ctx.clock.currentTime));
@@ -416,21 +528,42 @@ export class LocalMemoryEngineProvider implements LLMProvider {
       }
     }
 
-    const content = [main, memorySentence && intent !== 'recall' ? memorySentence : '']
+    /* 5단계: 대화 모드 · 응답 길이 · 말투를 응답에 반영 */
+    let contentParts = [main, memorySentence && intent !== 'recall' ? memorySentence : ''];
+    if (replyLength === 'short' && intent !== 'recall') {
+      /* 첫 문장만 남겨 간결하게 */
+      const firstSentence = main.split(/(?<=[.!?…~])\s+/)[0] || main;
+      contentParts = [firstSentence];
+    } else if (replyLength === 'long') {
+      contentParts.push(pickDeterministic(LONG_ADDENDUMS[formality], `${seed}:long`));
+    }
+    if (mode === 'story') {
+      contentParts.push(pickDeterministic(STORY_HOOKS[formality], `${seed}:story`));
+    }
+    let content = contentParts
       .filter(Boolean)
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
 
-    /* 3. 행동 묘사 */
+    /* 3. 행동 묘사 (모드별 변주) */
     const moodAction = mood === 'angry' ? '*이마를 짚으며 깊게 숨을 내쉰다*' : mood === 'happy' ? '*발걸음이 가볍게 들뜬다*' : null;
-    const actionText = pickDeterministic(
-      ACTION_POOLS[archetype],
-      `${seed}:${intent}:${mood}`,
-    ) + (seed % 4 === 0 && moodAction ? ` ${moodAction}` : '');
+    const baseAction =
+      mode === 'free'
+        ? pickDeterministic(ACTION_POOLS[archetype], `${seed}:${intent}:${mood}`)
+        : pickDeterministic(MODE_ACTIONS[mode], `${seed}:${mode}:${intent}:${mood}`);
+    const actionText = baseAction + (seed % 4 === 0 && moodAction ? ` ${moodAction}` : '');
 
-    /* 4. 선택지 3개 */
-    const choices: MessageChoice[] = CHOICE_POOLS[intent].map((c, i) => ({
+    /* 4. 속마음 (속마음 독백) — 이야기/역할극 모드는 항상, 자유 대화는 감정이 움직였을 때 */
+    const showThought =
+      mode !== 'free' || replyLength === 'long' || (mood !== 'calm' ? seed % 2 === 0 : seed % 3 === 0);
+    const thought = showThought
+      ? tri(formality, pickDeterministic(THOUGHT_POOLS[mood] ?? THOUGHT_POOLS.calm, `${seed}:thought`))
+      : '';
+
+    /* 5. 선택지 3개 (모드별 선택지 풀) */
+    const choicePool = mode === 'story' ? STORY_CHOICES : mode === 'roleplay' ? ROLEPLAY_CHOICES : CHOICE_POOLS[intent];
+    const choices: MessageChoice[] = choicePool.map((c, i) => ({
       id: `c${i + 1}`,
       label: c.label,
       emoji: c.emoji,
@@ -438,7 +571,7 @@ export class LocalMemoryEngineProvider implements LLMProvider {
       text: tri(formality, c.text),
     }));
 
-    /* 5. 음성 메타 */
+    /* 6. 음성 메타 */
     const dom = dominantEmotion(ctx.emotions);
     const voiceMeta = voiceFromCharacter(character, dom.key, content);
 
@@ -446,11 +579,17 @@ export class LocalMemoryEngineProvider implements LLMProvider {
     return {
       content,
       actionText,
+      thought,
       choices,
       voiceMeta,
       usedMemoryIds,
       engine: this.kind,
     };
+  }
+
+  async summarizeConversation(ctx: SummaryContext): Promise<SummaryResult> {
+    const draft = summarizeMessagesLocal(ctx.messages, ctx.character);
+    return { ...draft, engine: this.kind };
   }
 
   async generateProactive(ctx: ProactiveContext): Promise<ProactiveResult> {

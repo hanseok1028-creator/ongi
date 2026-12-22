@@ -29,3 +29,6 @@ npm-debug.log*
 screenshots/*.tmp.png
 test-results/
 playwright-report/
+
+# local test scratch
+.tmp-test/

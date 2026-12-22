@@ -3,25 +3,38 @@ import type {
   AuthMeResponse,
   AuthResponse,
   BackupRestoreResponse,
+  BranchResponse,
   Character,
   CharacterCreateRequest,
   CharacterDetailResponse,
   CharacterDraft,
   CharacterListResponse,
   CharacterShareResponse,
+  ChatMode,
   Conversation,
   ConversationDetailResponse,
   ConversationListResponse,
   EmotionKey,
   EmotionStateRow,
+  FormalityMode,
   HealthResponse,
   ImageUploadResponse,
   Memory,
+  MemoryConflictAction,
+  MemoryConflictListResponse,
+  MemoryConflictResolveResponse,
+  MemoryExportPayload,
   MemoryListResponse,
   MemorySearchResponse,
+  MemoryTimelineResponse,
   MemoryType,
+  RegenerateResponse,
+  ReplyLength,
+  RetrievalMode,
   SendMessageResponse,
   Story,
+  SummarizeResponse,
+  UndoResponse,
   World,
   WorldClock,
   WorldDetailResponse,
@@ -188,12 +201,39 @@ export const api = {
     }),
 
   /* memories */
-  memories: (characterId: string, params: { type?: string; q?: string } = {}) =>
+  memories: (characterId: string, params: { type?: string; q?: string; mode?: RetrievalMode } = {}) =>
     request<MemoryListResponse>(
-      `/characters/${encodeURIComponent(characterId)}/memories${qs({ type: params.type, q: params.q })}`,
+      `/characters/${encodeURIComponent(characterId)}/memories${qs({ type: params.type, q: params.q, mode: params.mode })}`,
     ),
-  searchMemories: (characterId: string, q: string) =>
-    request<MemorySearchResponse>(`/characters/${encodeURIComponent(characterId)}/memories/search${qs({ q })}`),
+  searchMemories: (characterId: string, q: string, mode?: RetrievalMode) =>
+    request<MemorySearchResponse>(`/characters/${encodeURIComponent(characterId)}/memories/search${qs({ q, mode })}`),
+  memoryTimeline: (characterId: string) =>
+    request<MemoryTimelineResponse>(`/memories/timeline${qs({ characterId })}`),
+  memoryConflicts: (params: { characterId?: string; status?: 'open' | 'all' | 'resolved' } = {}) =>
+    request<MemoryConflictListResponse>(`/memories/conflicts${qs({ characterId: params.characterId, status: params.status })}`),
+  resolveMemoryConflict: (id: string, action: MemoryConflictAction) =>
+    request<MemoryConflictResolveResponse>(`/memories/conflicts/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  downloadMemoriesExport: async (): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/memories/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `기억 내보내기에 실패했습니다 (${res.status})`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
+  memoryExportData: () => request<MemoryExportPayload>('/memories/export'),
   createMemory: (
     characterId: string,
     body: {
@@ -216,15 +256,122 @@ export const api = {
 
   /* conversations */
   conversations: () => request<ConversationListResponse>('/conversations'),
-  createConversation: (characterId: string) =>
-    request<Conversation>('/conversations', { method: 'POST', body: JSON.stringify({ characterId }) }),
+  createConversation: (
+    characterId: string,
+    opts: { fresh?: boolean; mode?: ChatMode; title?: string } = {},
+  ) =>
+    request<Conversation>('/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ characterId, fresh: opts.fresh, mode: opts.mode, title: opts.title }),
+    }),
   conversationDetail: (id: string) =>
     request<ConversationDetailResponse>(`/conversations/${encodeURIComponent(id)}`),
+  updateConversation: (
+    id: string,
+    body: {
+      title?: string;
+      mode?: ChatMode;
+      replyLength?: ReplyLength;
+      formalityMode?: FormalityMode;
+      pinned?: boolean;
+      archived?: boolean;
+    },
+  ) => request<Conversation>(`/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteConversation: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   sendMessage: (id: string, body: { content: string; actionText?: string }) =>
     request<SendMessageResponse>(`/conversations/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  regenerateReply: (id: string, messageId?: string) =>
+    request<RegenerateResponse>(`/conversations/${encodeURIComponent(id)}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    }),
+  undoMessage: (id: string, messageId: string) =>
+    request<UndoResponse>(`/conversations/${encodeURIComponent(id)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({ messageId }),
+    }),
+  editMessage: (id: string, messageId: string, body: { content: string; actionText?: string }) =>
+    request<SendMessageResponse>(`/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/edit`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  branchConversation: (id: string, messageId: string) =>
+    request<BranchResponse>(`/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/branch`, {
+      method: 'POST',
+    }),
+  summarizeConversation: (id: string) =>
+    request<SummarizeResponse>(`/conversations/${encodeURIComponent(id)}/summarize`, { method: 'POST' }),
+  /** SSE 청크 스트리밍 (타이핑 효과) */
+  sendMessageStream: async (
+    id: string,
+    body: { content: string; actionText?: string },
+    handlers: {
+      onAccepted?: (data: { conversationId: string; userMessage: ConversationDetailResponse['messages'][number] }) => void;
+      onChunk?: (chunk: { kind: 'action' | 'thought' | 'content'; text: string }) => void;
+      onDone?: (data: SendMessageResponse) => void;
+      onError?: (message: string) => void;
+    },
+  ): Promise<void> => {
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok || !res.body) {
+      let message = `요청에 실패했습니다 (${res.status})`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        /* ignore */
+      }
+      handlers.onError?.(message);
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    const dispatch = (block: string) => {
+      let event = 'message';
+      const dataLines: string[] = [];
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) return;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(dataLines.join('\n'));
+      } catch {
+        return;
+      }
+      if (event === 'accepted') handlers.onAccepted?.(payload as { conversationId: string; userMessage: ConversationDetailResponse['messages'][number] });
+      else if (event === 'chunk') handlers.onChunk?.(payload as { kind: 'action' | 'thought' | 'content'; text: string });
+      else if (event === 'done') handlers.onDone?.(payload as SendMessageResponse);
+      else if (event === 'error') handlers.onError?.(String((payload as { error?: string }).error ?? '스트리밍 오류'));
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx = buffer.indexOf('\n\n');
+      while (idx >= 0) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        dispatch(block);
+        idx = buffer.indexOf('\n\n');
+      }
+    }
+    if (buffer.trim()) dispatch(buffer);
+  },
   markRead: (id: string) =>
     request<Conversation>(`/conversations/${encodeURIComponent(id)}/read`, { method: 'POST' }),
 

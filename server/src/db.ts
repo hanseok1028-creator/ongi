@@ -11,7 +11,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -169,7 +169,14 @@ CREATE TABLE IF NOT EXISTS conversations (
   last_message_at TEXT NOT NULL,
   last_user_at TEXT NOT NULL,
   last_proactive_at TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'free',
+  reply_length TEXT NOT NULL DEFAULT 'normal',
+  formality_mode TEXT NOT NULL DEFAULT 'auto',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  summary_covered_count INTEGER NOT NULL DEFAULT 0,
+  last_summary_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -178,6 +185,7 @@ CREATE TABLE IF NOT EXISTS messages (
   role TEXT NOT NULL CHECK (role IN ('user','character','system')),
   content TEXT NOT NULL,
   action_text TEXT NOT NULL DEFAULT '',
+  thought_text TEXT NOT NULL DEFAULT '',
   choices TEXT NOT NULL DEFAULT '[]',
   emotion_delta TEXT NOT NULL DEFAULT '{}',
   memories_used TEXT NOT NULL DEFAULT '[]',
@@ -189,6 +197,38 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+
+/* 6단계: 기억 충돌 쌍 (기존 기억 ↔ 새 기억) 과 해결 상태 */
+CREATE TABLE IF NOT EXISTS memory_conflicts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  old_memory_id TEXT NOT NULL,
+  new_memory_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_conflicts_user_char ON memory_conflicts(user_id, character_id, status);
+
+/* 6단계: 자동/수동 대화 요약 저장 */
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  highlights TEXT NOT NULL DEFAULT '{}',
+  message_count INTEGER NOT NULL DEFAULT 0,
+  from_message_count INTEGER NOT NULL DEFAULT 0,
+  created_memory_ids TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_summaries_conv ON conversation_summaries(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_summaries_user_char ON conversation_summaries(user_id, character_id);
 
 CREATE TABLE IF NOT EXISTS world_events (
   id TEXT PRIMARY KEY,
@@ -250,11 +290,22 @@ export function migrate(): void {
   addColumnIfMissing('world_events', 'user_id', 'TEXT');
   rebuildEmotionStatesIfNeeded();
 
+  /* ── 5~6단계 스키마 마이그레이션 (비파괴) ── */
+  addColumnIfMissing('conversations', 'mode', "TEXT NOT NULL DEFAULT 'free'");
+  addColumnIfMissing('conversations', 'reply_length', "TEXT NOT NULL DEFAULT 'normal'");
+  addColumnIfMissing('conversations', 'formality_mode', "TEXT NOT NULL DEFAULT 'auto'");
+  addColumnIfMissing('conversations', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('conversations', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('conversations', 'summary_covered_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('conversations', 'last_summary_at', 'TEXT');
+  addColumnIfMissing('messages', 'thought_text', "TEXT NOT NULL DEFAULT ''");
+
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, character_id);
     CREATE INDEX IF NOT EXISTS idx_emotions_user ON emotion_states(user_id, character_id);
     CREATE INDEX IF NOT EXISTS idx_events_user ON world_events(user_id, world_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_characters_share ON characters(share_code);
+    CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id, pinned, last_message_at);
   `);
 
   /* 공유 코드가 없는 캐릭터에 8자 코드 발급 */

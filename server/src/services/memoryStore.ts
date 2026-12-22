@@ -1,14 +1,18 @@
 import {
   EMOTIONS,
   MEMORY_TYPE_META,
+  type ConversationSummary,
+  type ConversationSummaryHighlights,
   type EmotionKey,
   type EmotionStateRow,
   type Memory,
   type MemoryAccessScope,
+  type MemoryConflict,
+  type MemoryConflictStatus,
   type MemoryType,
 } from '@ai-roleplay/shared';
 import { db } from '../db.js';
-import { rowToEmotionState, rowToMemory } from '../mappers.js';
+import { rowToConflict, rowToEmotionState, rowToMemory, rowToSummary } from '../mappers.js';
 import { defaultBaseline, zeroEmotions, type EmotionValues } from '../ai/emotion.js';
 import { extractKeywords } from '../ai/text.js';
 import { nowIso, safeJsonParse, uid } from '../util.js';
@@ -144,4 +148,140 @@ export function touchMemories(ids: string[]): void {
 
 export function markConflict(ids: string[]): void {
   for (const id of ids) db.prepare('UPDATE memories SET conflict_flag = 1, updated_at = ? WHERE id = ?').run(nowIso(), id);
+}
+
+/* ── 6단계: 기억 충돌 쌍 ─────────────────────────────────── */
+export function createConflict(input: {
+  userId: string;
+  characterId: string;
+  oldMemoryId: string;
+  newMemoryId: string;
+  createdAt?: string;
+}): MemoryConflict {
+  const id = uid('conf');
+  const ts = input.createdAt ?? nowIso();
+  db.prepare(
+    `INSERT INTO memory_conflicts(id, user_id, character_id, old_memory_id, new_memory_id, status, created_at, resolved_at)
+     VALUES (?, ?, ?, ?, ?, 'open', ?, NULL)`,
+  ).run(id, input.userId, input.characterId, input.oldMemoryId, input.newMemoryId, ts);
+  const row = db.prepare('SELECT * FROM memory_conflicts WHERE id = ?').get(id) as Record<string, unknown>;
+  return decorateConflict(rowToConflict(row));
+}
+
+export function decorateConflict(c: MemoryConflict): MemoryConflict {
+  const oldMemory = getMemory(c.oldMemoryId);
+  const newMemory = getMemory(c.newMemoryId);
+  const ch = db.prepare('SELECT name FROM characters WHERE id = ?').get(c.characterId) as { name?: string } | undefined;
+  return {
+    ...c,
+    oldMemory: oldMemory && oldMemory.userId === c.userId ? oldMemory : null,
+    newMemory: newMemory && newMemory.userId === c.userId ? newMemory : null,
+    characterName: ch?.name,
+  };
+}
+
+export function getConflict(id: string): MemoryConflict | null {
+  const row = db.prepare('SELECT * FROM memory_conflicts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? decorateConflict(rowToConflict(row)) : null;
+}
+
+export function listConflicts(userId: string, characterId?: string, status?: MemoryConflictStatus | 'all'): MemoryConflict[] {
+  let sql = 'SELECT * FROM memory_conflicts WHERE user_id = ?';
+  const params: string[] = [userId];
+  if (characterId) {
+    sql += ' AND character_id = ?';
+    params.push(characterId);
+  }
+  if (status && status !== 'all') {
+    sql += ' AND status = ?';
+    params.push(status);
+  } else {
+    /* 기본은 열린 충돌 → 최근 해결 순 */
+    sql += " ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, created_at DESC";
+  }
+  const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  return rows.map((r) => decorateConflict(rowToConflict(r)));
+}
+
+export function setConflictStatus(id: string, status: MemoryConflictStatus): MemoryConflict | null {
+  db.prepare('UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?').run(status, nowIso(), id);
+  return getConflict(id);
+}
+
+export function setMemoryConflictFlag(id: string, flag: boolean): void {
+  db.prepare('UPDATE memories SET conflict_flag = ?, updated_at = ? WHERE id = ?').run(flag ? 1 : 0, nowIso(), id);
+}
+
+export function mergeMemoriesIntoOld(oldM: Memory, newM: Memory): Memory {
+  const combinedContent = `${oldM.content} / ${newM.content}`.slice(0, 500);
+  const keywords = [...new Set([...oldM.keywords, ...newM.keywords])].slice(0, 10);
+  const importance = Math.max(oldM.importance, newM.importance);
+  const pinned = oldM.pinned || newM.pinned ? 1 : 0;
+  db.prepare(
+    `UPDATE memories SET content = ?, keywords = ?, importance = ?, pinned = ?, conflict_flag = 0, updated_at = ? WHERE id = ?`,
+  ).run(combinedContent, JSON.stringify(keywords), importance, pinned, nowIso(), oldM.id);
+  db.prepare('DELETE FROM memories WHERE id = ?').run(newM.id);
+  return getMemory(oldM.id)!;
+}
+
+/* ── 6단계: 대화 요약 저장 ─────────────────────────────── */
+export function insertSummary(input: {
+  userId: string;
+  conversationId: string;
+  characterId: string;
+  worldId: string;
+  content: string;
+  highlights: ConversationSummaryHighlights;
+  messageCount: number;
+  fromMessageCount: number;
+  createdMemoryIds: string[];
+  createdAt?: string;
+}): ConversationSummary {
+  const id = uid('sum');
+  const ts = input.createdAt ?? nowIso();
+  db.prepare(
+    `INSERT INTO conversation_summaries(
+      id, user_id, conversation_id, character_id, world_id, content, highlights, message_count, from_message_count, created_memory_ids, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.userId,
+    input.conversationId,
+    input.characterId,
+    input.worldId,
+    input.content,
+    JSON.stringify(input.highlights),
+    input.messageCount,
+    input.fromMessageCount,
+    JSON.stringify(input.createdMemoryIds),
+    ts,
+  );
+  return getSummary(id)!;
+}
+
+export function getSummary(id: string): ConversationSummary | null {
+  const row = db
+    .prepare('SELECT s.*, c.name AS character_name FROM conversation_summaries s LEFT JOIN characters c ON c.id = s.character_id WHERE s.id = ?')
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? rowToSummary(row) : null;
+}
+
+export function listSummariesByConversation(conversationId: string, userId: string): ConversationSummary[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*, c.name AS character_name FROM conversation_summaries s LEFT JOIN characters c ON c.id = s.character_id
+       WHERE s.conversation_id = ? AND s.user_id = ? ORDER BY s.created_at DESC`,
+    )
+    .all(conversationId, userId) as Record<string, unknown>[];
+  return rows.map(rowToSummary);
+}
+
+export function listSummariesByCharacter(characterId: string, userId: string): ConversationSummary[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*, c.name AS character_name FROM conversation_summaries s LEFT JOIN characters c ON c.id = s.character_id
+       WHERE s.character_id = ? AND s.user_id = ? ORDER BY s.created_at DESC`,
+    )
+    .all(characterId, userId) as Record<string, unknown>[];
+  return rows.map(rowToSummary);
 }

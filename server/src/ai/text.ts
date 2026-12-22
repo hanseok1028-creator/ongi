@@ -46,14 +46,19 @@ export function tokenizeWords(text: string): string[] {
   return [...out];
 }
 
-/** 검색용 토큰: 단어 + 한글 2-gram(부분 일치 보정) */
+/** 검색용 토큰: 단어 + 한글 2-gram(부분 일치·띄어쓰기 변화 보정) */
 export function tokenizeForSearch(text: string): { words: string[]; bigrams: string[] } {
   const words = tokenizeWords(text);
   const bigrams = new Set<string>();
   for (const w of words) {
-    if (w.length >= 3 && /[가-힣]/.test(w)) {
+    if (w.length >= 2 && /[가-힣]/.test(w)) {
       for (let i = 0; i < w.length - 1; i += 1) bigrams.add(w.slice(i, i + 2));
     }
+  }
+  /* 띄어쓰기 변화 보정: 단어 경계를 이어 붙인 문자열의 2-gram 도 후보에 넣는다 ("딸기 우유" ↔ "딸기우유") */
+  const joined = words.filter((w) => /[가-힣]/.test(w)).join('');
+  if (joined.length >= 3) {
+    for (let i = 0; i < joined.length - 1; i += 1) bigrams.add(joined.slice(i, i + 2));
   }
   return { words, bigrams: [...bigrams] };
 }

@@ -1,22 +1,50 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AIMeta,
+  ChatMode,
   ConversationDetailResponse,
+  ConversationSummary,
   EmotionStateRow,
+  FormalityMode,
   Memory,
   MemoryHitBrief,
   Message,
   MessageChoice,
+  ReplyLength,
+  SendMessageResponse,
+  StageState,
 } from '@ai-roleplay/shared';
-import { EMOTION_LABEL, MEMORY_TYPE_META, MEMORY_SEARCH_WEIGHTS } from '@ai-roleplay/shared';
+import {
+  CHAT_MODES,
+  CHAT_MODE_META,
+  EMOTION_LABEL,
+  FORMALITY_MODES,
+  FORMALITY_MODE_META,
+  MEMORY_HYBRID_WEIGHTS,
+  MEMORY_TYPE_META,
+  REPLY_LENGTHS,
+  REPLY_LENGTH_META,
+} from '@ai-roleplay/shared';
 import { api } from '../api';
 import { Avatar } from '../components/Avatar';
-import { IconBack, IconClose, IconMask, IconMemory, IconSend, IconSpeaker } from '../components/icons';
+import {
+  IconBack,
+  IconClose,
+  IconEdit,
+  IconMask,
+  IconMemory,
+  IconRefresh,
+  IconSend,
+  IconSparkle,
+  IconSpeaker,
+} from '../components/icons';
 import {
   cx,
+  emotionDeltaItems,
   formatDateTime,
   formatWorldTime,
   memoryMeta,
+  parseRichContent,
   relativeTime,
   speakText,
   splitAction,
@@ -25,9 +53,11 @@ import {
 
 interface Props {
   conversationId: string;
+  focusMessageId?: string;
   aiMeta: AIMeta | null;
   onBack: () => void;
   onOpenMemory: (characterId: string) => void;
+  onSwitchConversation?: (conversationId: string) => void;
 }
 
 interface DrawerState {
@@ -36,22 +66,78 @@ interface DrawerState {
   items: { id: string; type: Memory['type']; content: string; importance: number; pinned: boolean; scope: string; score?: number }[];
 }
 
-export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props) {
+interface StreamState {
+  action: string;
+  thought: string;
+  content: string;
+}
+
+const TYPING_KEY = 'zeta_typing_effect';
+
+function readTypingPref(): boolean {
+  try {
+    return window.localStorage.getItem(TYPING_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+/** *행동 묘사* / "대사" / (속마음) 리치 렌더링 */
+function RichContent({ content }: { content: string }) {
+  const segs = parseRichContent(content);
+  return (
+    <>
+      {segs.map((s, i) => {
+        if (s.kind === 'action') {
+          return (
+            <span key={i} className="rich-action">
+              {s.text}
+            </span>
+          );
+        }
+        if (s.kind === 'thought') {
+          return (
+            <span key={i} className="rich-thought">
+              ({s.text})
+            </span>
+          );
+        }
+        if (s.kind === 'dialogue') {
+          return (
+            <span key={i} className="rich-dialogue">
+              “{s.text}”
+            </span>
+          );
+        }
+        return <span key={i}>{s.text}</span>;
+      })}
+    </>
+  );
+}
+
+export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpenMemory, onSwitchConversation }: Props) {
   const [detail, setDetail] = useState<ConversationDetailResponse | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [emotions, setEmotions] = useState<EmotionStateRow | null>(null);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
+  const [typingEffect, setTypingEffect] = useState<boolean>(readTypingPref);
+  const [streaming, setStreaming] = useState<StreamState | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [summarySheet, setSummarySheet] = useState<ConversationSummary | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(focusMessageId ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const streamRef = useRef<StreamState>({ action: '', thought: '', content: '' });
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 2600);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 2800);
   }, []);
 
   const scrollToBottom = useCallback((smooth = true) => {
@@ -60,6 +146,24 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
     });
   }, []);
+
+  const loadDetail = useCallback(
+    async (markRead = true) => {
+      const res = await api.conversationDetail(conversationId);
+      setDetail(res);
+      setMessages(res.messages);
+      setEmotions(res.emotions);
+      if (markRead) {
+        try {
+          await api.markRead(conversationId);
+        } catch {
+          /* 읽음 처리는 실패해도 대화 흐름에 영향 없음 */
+        }
+      }
+      return res;
+    },
+    [conversationId],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +180,7 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
         try {
           await api.markRead(conversationId);
         } catch {
-          /* 읽음 처리는 실패해도 대화 흐름에 영향 없음 */
+          /* ignore */
         }
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
@@ -89,12 +193,68 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
     };
   }, [conversationId, scrollToBottom]);
 
+  /* 타임라인에서 넘어온 경우 원본 메시지로 점프 + 강조 */
+  useEffect(() => {
+    if (!focusMessageId || loading) return;
+    const t = window.setTimeout(() => {
+      const el = document.querySelector(`[data-message-id="${focusMessageId}"]`) as HTMLElement | null;
+      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setHighlightId(focusMessageId);
+    }, 120);
+    const clear = window.setTimeout(() => setHighlightId(null), 3200);
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(clear);
+    };
+  }, [focusMessageId, loading, messages.length]);
+
+  const applySendResult = useCallback(
+    (res: SendMessageResponse) => {
+      setDetail((prev) => (prev ? { ...prev, conversation: res.conversation, stage: res.stage } : prev));
+      if (res.extractedMemories.length > 0) {
+        const labels = res.extractedMemories.map((m) => MEMORY_TYPE_META[m.type].label);
+        flash(`🧠 새 기억 ${res.extractedMemories.length}개 자동 저장 · ${[...new Set(labels)].join(', ')}`);
+      }
+      if (res.conflicts.length > 0) {
+        flash(`⚠ 기존 기억 ${res.conflicts.length}개와 내용이 달라 충돌 표시를 남겼어요`);
+      }
+      if (res.summary) {
+        setSummarySheet(res.summary);
+        flash(`🧠 자동 대화 요약 저장 · 새 기억 ${res.summaryMemories?.length ?? 0}개`);
+      }
+    },
+    [flash],
+  );
+
   const send = useCallback(
     async (overrideText?: string) => {
       const raw = (overrideText ?? input).trim();
       if (!raw || sending) return;
       const { actionText, content } = splitAction(raw);
       if (!content && !actionText) return;
+      setError(null);
+
+      /* 5단계: 이전 사용자 메시지 편집 → 그 지점부터 다시 전송 */
+      if (editingMessageId) {
+        const targetId = editingMessageId;
+        setInput('');
+        setSending(true);
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+        try {
+          await api.editMessage(conversationId, targetId, { content, actionText });
+          setEditingMessageId(null);
+          await loadDetail(false);
+          flash('메시지를 수정하고 그 지점부터 다시 이어갔어요');
+        } catch (e) {
+          setInput(raw);
+          setError((e as Error).message);
+        } finally {
+          setSending(false);
+          scrollToBottom(true);
+        }
+        return;
+      }
+
       const tempId = `temp-${Date.now()}`;
       const optimistic: Message = {
         id: tempId,
@@ -102,6 +262,7 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
         role: 'user',
         content,
         actionText,
+        thought: '',
         choices: [],
         emotionDelta: {},
         memoriesUsed: [],
@@ -115,46 +276,219 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
       setInput('');
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       setSending(true);
-      setError(null);
       scrollToBottom(true);
-      try {
-        const res = await api.sendMessage(conversationId, { content, actionText });
+
+      const finish = (res: SendMessageResponse) => {
         setMessages((prev) => [...prev.filter((m) => m.id !== tempId), res.userMessage, res.reply]);
         setEmotions(res.emotions);
-        if (res.extractedMemories.length > 0) {
-          const labels = res.extractedMemories.map((m) => MEMORY_TYPE_META[m.type].label);
-          flash(`🧠 새 기억 ${res.extractedMemories.length}개 자동 저장 · ${[...new Set(labels)].join(', ')}`);
-        }
-        if (res.conflicts.length > 0) {
-          flash(`⚠ 기존 기억 ${res.conflicts.length}개와 내용이 달라 충돌 표시를 남겼어요`);
+        applySendResult(res);
+      };
+
+      try {
+        if (typingEffect) {
+          streamRef.current = { action: '', thought: '', content: '' };
+          setStreaming({ action: '', thought: '', content: '' });
+          await api.sendMessageStream(
+            conversationId,
+            { content, actionText },
+            {
+              onAccepted: (data) => {
+                setMessages((prev) => prev.map((m) => (m.id === tempId ? data.userMessage : m)));
+              },
+              onChunk: (chunk) => {
+                streamRef.current = {
+                  ...streamRef.current,
+                  [chunk.kind]: streamRef.current[chunk.kind] + chunk.text,
+                };
+                setStreaming({ ...streamRef.current });
+                scrollToBottom(false);
+              },
+              onDone: (res) => {
+                finish(res);
+                setStreaming(null);
+                setSending(false);
+                scrollToBottom(true);
+              },
+              onError: (msg) => {
+                setStreaming(null);
+                setMessages((prev) => prev.filter((m) => m.id !== tempId));
+                setInput(raw);
+                setError(msg);
+                setSending(false);
+              },
+            },
+          );
+        } else {
+          const res = await api.sendMessage(conversationId, { content, actionText });
+          finish(res);
+          setSending(false);
+          scrollToBottom(true);
         }
       } catch (e) {
+        setStreaming(null);
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
         setInput(raw);
+        setError((e as Error).message);
+        setSending(false);
+      }
+    },
+    [conversationId, input, sending, editingMessageId, typingEffect, flash, scrollToBottom, applySendResult, loadDetail],
+  );
+
+  const regenerate = useCallback(
+    async (messageId: string) => {
+      if (sending) return;
+      setSending(true);
+      setError(null);
+      try {
+        const res = await api.regenerateReply(conversationId, messageId);
+        setMessages((prev) => [...prev.filter((m) => m.id !== messageId), res.reply]);
+        setEmotions(res.emotions);
+        setDetail((d) => (d ? { ...d, conversation: res.conversation, stage: res.stage } : d));
+        flash('🔄 응답을 다시 생성했어요');
+      } catch (e) {
         setError((e as Error).message);
       } finally {
         setSending(false);
         scrollToBottom(true);
       }
     },
-    [conversationId, input, sending, flash, scrollToBottom],
+    [conversationId, sending, flash, scrollToBottom],
   );
+
+  const undo = useCallback(
+    async (messageId: string) => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        const res = await api.undoMessage(conversationId, messageId);
+        setMessages(res.messages);
+        setDetail((d) => (d ? { ...d, conversation: res.conversation } : d));
+        flash(`↩ 메시지 ${res.deletedCount}개를 되돌렸어요`);
+      } catch (e) {
+        flash((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [conversationId, busy, flash],
+  );
+
+  const startEdit = useCallback((m: Message) => {
+    setEditingMessageId(m.id);
+    setInput(`${m.actionText ? `${m.actionText} ` : ''}${m.content}`.trim());
+    setError(null);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }, []);
+
+  const branch = useCallback(
+    async (messageId: string) => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        const res = await api.branchConversation(conversationId, messageId);
+        flash(`🌿 새 대화로 분기했어요 · ${res.messageCount}개 메시지`);
+        if (onSwitchConversation) onSwitchConversation(res.conversation.id);
+        else await loadDetail(false);
+      } catch (e) {
+        flash((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [conversationId, busy, flash, onSwitchConversation, loadDetail],
+  );
+
+  const summarizeNow = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await api.summarizeConversation(conversationId);
+      setSummarySheet(res.summary);
+      setDetail((d) => (d ? { ...d, summaries: [res.summary, ...(d.summaries ?? [])] } : d));
+      flash(`🧠 대화 요약 저장 · 기억 ${res.createdMemories.length}개`);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [conversationId, busy, flash]);
+
+  const startNewSession = useCallback(async () => {
+    if (!detail?.character || busy) return;
+    setBusy(true);
+    try {
+      const conv = await api.createConversation(detail.character.id, {
+        fresh: true,
+        mode: detail.conversation.mode,
+      });
+      flash('✨ 새 대화 세션을 시작했어요');
+      if (onSwitchConversation) onSwitchConversation(conv.id);
+      else await loadDetail(false);
+    } catch (e) {
+      flash((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [detail, busy, flash, onSwitchConversation, loadDetail]);
+
+  const patchSetting = useCallback(
+    async (
+      patch: { mode?: ChatMode; replyLength?: ReplyLength; formalityMode?: FormalityMode },
+      message: string,
+    ) => {
+      if (!detail) return;
+      const prev = detail.conversation;
+      setDetail({ ...detail, conversation: { ...prev, ...patch } });
+      try {
+        const updated = await api.updateConversation(conversationId, patch);
+        setDetail((d) => (d ? { ...d, conversation: updated } : d));
+        flash(message);
+      } catch (e) {
+        setDetail((d) => (d ? { ...d, conversation: prev } : d));
+        flash((e as Error).message);
+      }
+    },
+    [detail, conversationId, flash],
+  );
+
+  const toggleTyping = () => {
+    setTypingEffect((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem(TYPING_KEY, next ? 'on' : 'off');
+      } catch {
+        /* ignore */
+      }
+      flash(next ? '⌨ 타이핑 효과를 켰어요 (SSE 청크 스트리밍)' : '타이핑 효과를 껐어요 (한 번에 표시)');
+      return next;
+    });
+  };
 
   const character = detail?.character;
   const world = detail?.world;
+  const stage: StageState | undefined = detail?.stage;
 
   const lastMessage = messages[messages.length - 1];
+  const lastCharacterId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'character') return messages[i].id;
+    }
+    return null;
+  }, [messages]);
+
   const choices: MessageChoice[] = useMemo(() => {
-    if (sending || !lastMessage || lastMessage.role !== 'character') return [];
+    if (sending || editingMessageId || !lastMessage || lastMessage.role !== 'character') return [];
     return lastMessage.choices ?? [];
-  }, [lastMessage, sending]);
+  }, [lastMessage, sending, editingMessageId]);
 
   const playVoice = (m: Message) => {
+    if (!character) return;
     const text = m.voiceMeta?.speakText || m.content;
     const ok = speakText(text, {
-      rate: m.voiceMeta?.speed ?? (typeof character?.voiceSettings?.rate === 'number' ? character.voiceSettings.rate : 1),
+      rate: m.voiceMeta?.speed ?? (typeof character.voiceSettings?.rate === 'number' ? character.voiceSettings.rate : 1),
       pitch: m.voiceMeta?.pitch ?? 1,
-      voiceName: character?.voiceSettings?.voiceName || undefined,
+      voiceName: character.voiceSettings?.voiceName || undefined,
     });
     flash(ok ? '🔊 기기 음성으로 읽었어요 (브라우저 음성 합성)' : '이 기기에서는 음성 합성을 지원하지 않아요');
   };
@@ -162,7 +496,7 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
   const openUsedDrawer = (m: Message) => {
     setDrawer({
       title: '이번 응답에 사용된 기억',
-      subtitle: '7종 기억 검색 파이프라인이 이번 턴에 불러온 상위 기억이에요.',
+      subtitle: '6단계 하이브리드 검색(키워드 + BM25 + 로컬 임베딩)이 이번 턴에 불러온 상위 기억이에요.',
       items: m.memoriesUsed.map((b: MemoryHitBrief) => ({
         id: b.id,
         type: b.type,
@@ -206,7 +540,6 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
     if (input.trim() === '') {
       setInput('*행동 묘사* ');
       textareaRef.current?.focus();
-      // '행동 묘사' 부분을 선택해 바로 덮어쓸 수 있게 한다
       window.setTimeout(() => {
         const el = textareaRef.current;
         if (el) el.setSelectionRange(1, 5);
@@ -217,6 +550,24 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
     } else {
       textareaRef.current?.focus();
     }
+  };
+
+  /* 5단계: 입력 칩 — *행동 묘사* / "대사" / (속마음) */
+  const insertChip = (kind: 'action' | 'dialogue' | 'thought') => {
+    const template = kind === 'action' ? '*행동 묘사* ' : kind === 'dialogue' ? '"대사" ' : '(속마음) ';
+    const cur = input;
+    const addSpace = cur && !cur.endsWith(' ') ? ' ' : '';
+    setInput(`${cur}${addSpace}${template}`);
+    textareaRef.current?.focus();
+    window.setTimeout(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      if (!cur) {
+        if (kind === 'action') el.setSelectionRange(1, 5);
+        else if (kind === 'dialogue') el.setSelectionRange(1, 3);
+        else el.setSelectionRange(1, 4);
+      }
+    }, 0);
   };
 
   if (loading) {
@@ -249,6 +600,7 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
   }
   if (!detail || !character || !world) return null;
 
+  const conv = detail.conversation;
   const clock = formatWorldTime(detail.clock.currentTime);
   const topEmo = topEmotionsOf(emotions, 2);
 
@@ -288,6 +640,16 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
           </div>
           <button
             className="btn-icon"
+            onClick={() => void startNewSession()}
+            aria-label="새 대화 세션"
+            data-testid="chat-new-session"
+            title="새 대화 세션 시작"
+            disabled={busy}
+          >
+            <IconSparkle size={18} />
+          </button>
+          <button
+            className="btn-icon"
             onClick={() => onOpenMemory(character.id)}
             aria-label="기억 관리"
             data-testid="chat-memory-btn"
@@ -297,20 +659,130 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
           </button>
         </header>
 
+        {/* 5단계: 대화 모드 전환 + 지금 요약하기 */}
+        <div className="chat-mode-bar no-scrollbar" data-testid="chat-mode-switch">
+          {CHAT_MODES.map((m) => {
+            const meta = CHAT_MODE_META[m];
+            return (
+              <button
+                key={m}
+                className={cx('mode-btn', conv.mode === m && 'active')}
+                onClick={() => void patchSetting({ mode: m }, `${meta.emoji} ${meta.label} 모드로 전환했어요`)}
+                data-testid={`mode-${m}`}
+                title={meta.description}
+              >
+                <span className="emoji">{meta.emoji}</span>
+                {meta.label}
+              </button>
+            );
+          })}
+          <button
+            className="mode-btn summarize-btn"
+            onClick={() => void summarizeNow()}
+            disabled={busy}
+            data-testid="chat-summarize"
+            title="지금까지의 대화를 핵심 사건·약속·관계 변화로 요약해 기억에 저장"
+          >
+            <IconMemory size={13} /> 지금 요약하기
+          </button>
+        </div>
+
+        {/* 5단계: 응답 길이 · 말투 유지 · 타이핑 효과 토글 */}
+        <div className="chat-controls-bar no-scrollbar" data-testid="chat-controls">
+          <div className="seg-group" role="group" aria-label="응답 길이">
+            {REPLY_LENGTHS.map((len) => (
+              <button
+                key={len}
+                className={cx('seg-btn', conv.replyLength === len && 'active')}
+                onClick={() => void patchSetting({ replyLength: len }, `응답 길이: ${REPLY_LENGTH_META[len].label}`)}
+                data-testid={`len-${len}`}
+                title={REPLY_LENGTH_META[len].description}
+              >
+                {REPLY_LENGTH_META[len].label}
+              </button>
+            ))}
+          </div>
+          <div className="seg-group" role="group" aria-label="말투 유지">
+            {FORMALITY_MODES.map((f) => (
+              <button
+                key={f}
+                className={cx('seg-btn', conv.formalityMode === f && 'active')}
+                onClick={() =>
+                  void patchSetting({ formalityMode: f }, `말투: ${FORMALITY_MODE_META[f].label}`)
+                }
+                data-testid={`form-${f}`}
+                title={FORMALITY_MODE_META[f].description}
+              >
+                {FORMALITY_MODE_META[f].label}
+              </button>
+            ))}
+          </div>
+          <button
+            className={cx('seg-btn typing-toggle', typingEffect && 'active')}
+            onClick={toggleTyping}
+            data-testid="typing-effect-toggle"
+            title="로컬 엔진 응답을 SSE 청크로 타이핑하듯 표시"
+          >
+            ⌨ 타이핑 {typingEffect ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        {/* 5단계: 현재 표정 · 장소 · 기분 슬롯 */}
+        {stage && (
+          <div className="chat-stage-bar" data-testid="stage-slots">
+            <span className="stage-slot" data-testid="stage-expression">
+              <span className="stage-label">표정</span>
+              {stage.expressionEmoji} {stage.expressionLabel}
+            </span>
+            <span className="stage-slot" data-testid="stage-location">
+              <span className="stage-label">장소</span>📍 {stage.location}
+            </span>
+            <span className="stage-slot mood">
+              <span className="stage-label">기분</span>
+              {stage.moodLabel}
+            </span>
+          </div>
+        )}
+
         <div className="chat-scroll" ref={scrollRef} data-testid="chat-scroll">
           <div className="chat-day">
-            {world.name} · {formatDateTime(messages[0]?.createdAt ?? detail.clock.currentTime, { year: undefined, month: 'long', day: 'numeric' })}
+            {conv.title || character.name} · {world.name} ·{' '}
+            {formatDateTime(messages[0]?.createdAt ?? detail.clock.currentTime, {
+              year: undefined,
+              month: 'long',
+              day: 'numeric',
+            })}
           </div>
 
           {messages.map((m) => {
+            const deltaItems = emotionDeltaItems(m.emotionDelta);
             if (m.role === 'user') {
               return (
-                <div key={m.id} className="msg-row user" data-testid="msg-user">
+                <div
+                  key={m.id}
+                  className={cx('msg-row user', highlightId === m.id && 'focus-highlight')}
+                  data-testid="msg-user"
+                  data-message-id={m.id}
+                >
                   <div className="msg-col">
                     <div className="bubble">
-                      {m.actionText && <span className="action-text">{m.actionText}</span>}
+                      {m.actionText && <span className="action-text">{m.actionText.replace(/^\*+|\*+$/g, '')}</span>}
                       {m.content}
                     </div>
+                    {deltaItems.length > 0 && (
+                      <div className="emotion-delta-badge user" data-testid="emotion-delta-badge">
+                        {deltaItems.map((it) => (
+                          <span
+                            key={it.key}
+                            className={cx('ed-item', it.value > 0 ? 'up' : 'down')}
+                            style={{ color: it.color }}
+                          >
+                            {it.emoji} {it.label} {it.value > 0 ? '+' : ''}
+                            {it.value}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className="msg-meta">
                       {m.memoriesExtracted.length > 0 && (
                         <button
@@ -321,14 +793,50 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
                           🧠 새 기억 {m.memoriesExtracted.length}개 저장됨
                         </button>
                       )}
-                      <span className="msg-time">{formatDateTime(m.createdAt, { month: undefined, day: undefined, hour: '2-digit', minute: '2-digit' }).replace('.', ':')}</span>
+                      <span className="msg-time">
+                        {formatDateTime(m.createdAt, { month: undefined, day: undefined, hour: '2-digit', minute: '2-digit' }).replace('.', ':')}
+                      </span>
+                    </div>
+                    <div className="msg-actions">
+                      <button
+                        className="msg-act-btn"
+                        onClick={() => startEdit(m)}
+                        data-testid={`edit-${m.id}`}
+                        title="이 메시지를 고쳐서 이 지점부터 다시 보내기"
+                      >
+                        <IconEdit size={11} /> 편집
+                      </button>
+                      <button
+                        className="msg-act-btn"
+                        onClick={() => void undo(m.id)}
+                        data-testid={`undo-${m.id}`}
+                        title="이 메시지와 이후 메시지 모두 되돌리기"
+                        disabled={busy}
+                      >
+                        ↩ 되돌리기
+                      </button>
+                      <button
+                        className="msg-act-btn"
+                        onClick={() => void branch(m.id)}
+                        data-testid={`branch-${m.id}`}
+                        title="이 지점까지의 대화를 새 세션으로 분기"
+                        disabled={busy}
+                      >
+                        🌿 분기
+                      </button>
                     </div>
                   </div>
                 </div>
               );
             }
+            const isLastChar = m.id === lastCharacterId;
             return (
-              <div key={m.id} className="msg-row character" data-testid={m.proactive ? 'msg-proactive' : 'msg-character'}>
+              <div
+                key={m.id}
+                className={cx('msg-row character', highlightId === m.id && 'focus-highlight')}
+                data-testid={m.proactive ? 'msg-proactive' : 'msg-character'}
+                data-message-id={m.id}
+              >
                 <Avatar
                   name={character.name}
                   imageUrl={character.imageUrl}
@@ -339,9 +847,24 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
                 <div className="msg-col">
                   <div className="bubble">
                     {m.proactive && <span className="proactive-tag">✦ 미접속 중 먼저 연락</span>}
-                    {m.actionText && <span className="action-text">{m.actionText}</span>}
-                    {m.content}
+                    {m.actionText && <span className="action-text">{m.actionText.replace(/^\*+|\*+$/g, '')}</span>}
+                    {m.thought && <span className="thought-text">{m.thought}</span>}
+                    <RichContent content={m.content} />
                   </div>
+                  {deltaItems.length > 0 && (
+                    <div className="emotion-delta-badge" data-testid="emotion-delta-badge">
+                      {deltaItems.map((it) => (
+                        <span
+                          key={it.key}
+                          className={cx('ed-item', it.value > 0 ? 'up' : 'down')}
+                          style={{ color: it.color }}
+                        >
+                          {it.emoji} {it.label} {it.value > 0 ? '+' : ''}
+                          {it.value}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="msg-meta">
                     {m.memoriesUsed.length > 0 && (
                       <button
@@ -359,12 +882,58 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
                     )}
                     <span className="msg-time">{relativeTime(m.createdAt)}</span>
                   </div>
+                  <div className="msg-actions">
+                    {isLastChar && (
+                      <button
+                        className="msg-act-btn"
+                        onClick={() => void regenerate(m.id)}
+                        data-testid={`regen-${m.id}`}
+                        title="같은 메시지로 응답을 다시 생성"
+                        disabled={sending}
+                      >
+                        <IconRefresh size={11} /> 다시 생성
+                      </button>
+                    )}
+                    <button
+                      className="msg-act-btn"
+                      onClick={() => void undo(m.id)}
+                      data-testid={`undo-${m.id}`}
+                      title="이 응답 되돌리기"
+                      disabled={busy}
+                    >
+                      ↩ 되돌리기
+                    </button>
+                    <button
+                      className="msg-act-btn"
+                      onClick={() => void branch(m.id)}
+                      data-testid={`branch-${m.id}`}
+                      title="이 지점까지의 대화를 새 세션으로 분기"
+                      disabled={busy}
+                    >
+                      🌿 분기
+                    </button>
+                  </div>
                 </div>
               </div>
             );
           })}
 
-          {sending && (
+          {/* SSE 스트리밍 중 실시간 타이핑 버블 */}
+          {streaming && (streaming.action || streaming.thought || streaming.content) && (
+            <div className="msg-row character" data-testid="msg-streaming">
+              <Avatar name={character.name} imageUrl={character.imageUrl} color={character.color} size={30} className="msg-avatar" />
+              <div className="msg-col">
+                <div className="bubble streaming-bubble">
+                  {streaming.action && <span className="action-text">{streaming.action.replace(/^\*+|\*+$/g, '')}</span>}
+                  {streaming.thought && <span className="thought-text">{streaming.thought}</span>}
+                  <RichContent content={streaming.content} />
+                  <span className="stream-caret" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {sending && !(streaming && (streaming.action || streaming.thought || streaming.content)) && (
             <div className="msg-row character" data-testid="typing">
               <Avatar name={character.name} imageUrl={character.imageUrl} color={character.color} size={30} className="msg-avatar" />
               <div className="msg-col">
@@ -380,6 +949,22 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
 
         <div className="chat-bottom">
           {error && <div className="error-banner">{error}</div>}
+          {editingMessageId && (
+            <div className="edit-banner" data-testid="edit-banner">
+              <span>✏️ 메시지 수정 중 — 전송하면 이 지점부터 다시 이어집니다.</span>
+              <button
+                className="btn-icon"
+                onClick={() => {
+                  setEditingMessageId(null);
+                  setInput('');
+                }}
+                aria-label="편집 취소"
+                data-testid="edit-cancel"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+          )}
           {choices.length > 0 && (
             <div className="choices-row no-scrollbar" data-testid="choices-row">
               {choices.map((c) => (
@@ -396,6 +981,17 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
               ))}
             </div>
           )}
+          <div className="composer-chips no-scrollbar">
+            <button className="input-chip" onClick={() => insertChip('action')} data-testid="chip-action" title="*행동 묘사*">
+              ✨ 행동 묘사
+            </button>
+            <button className="input-chip" onClick={() => insertChip('dialogue')} data-testid="chip-dialogue" title='"대사"'>
+              💬 대사
+            </button>
+            <button className="input-chip" onClick={() => insertChip('thought')} data-testid="chip-thought" title="(속마음)">
+              💭 속마음
+            </button>
+          </div>
           <div className="composer">
             <button className="action-toggle" onClick={insertActionTemplate} aria-label="행동 묘사 넣기" title="행동 묘사 (*...*)" data-testid="action-toggle">
               <IconMask size={18} />
@@ -424,12 +1020,92 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
             </button>
           </div>
           <div className="composer-hint">
-            보내기 → SQLite 저장 → 장기 기억 검색·추출 → 감정 누적 → 응답 · 엔터 전송 / Shift+엔터 줄바꿈
+            {editingMessageId
+              ? '수정 전송 → 이 지점 이후 삭제 후 새 응답 생성 · 엔터 전송 / Shift+엔터 줄바꿈'
+              : `${CHAT_MODE_META[conv.mode].emoji} ${CHAT_MODE_META[conv.mode].label} · ${REPLY_LENGTH_META[conv.replyLength].label} · ${FORMALITY_MODE_META[conv.formalityMode].label} · ${typingEffect ? '타이핑 ON(SSE)' : '타이핑 OFF'}`}
           </div>
         </div>
       </div>
 
       {toast && <div className="toast">{toast}</div>}
+
+      {summarySheet && (
+        <div className="sheet-backdrop" onClick={() => setSummarySheet(null)} data-testid="summary-sheet">
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <div className="sheet-head">
+              <div>
+                <div className="sheet-title">
+                  <IconMemory size={19} style={{ color: '#c4b5fd' }} /> 대화 요약 → 장기 기억 저장
+                </div>
+                <p className="sheet-sub">
+                  {summarySheet.messageCount}개 메시지 · 핵심 사건·약속·관계 변화를 압축해 기억으로 저장했어요.
+                </p>
+              </div>
+              <button className="btn-icon" onClick={() => setSummarySheet(null)} aria-label="닫기" data-testid="summary-close">
+                <IconClose size={17} />
+              </button>
+            </div>
+            <div className="summary-box" data-testid="summary-content">
+              {summarySheet.content}
+            </div>
+            <div className="summary-highlights">
+              {summarySheet.highlights.events.length > 0 && (
+                <div>
+                  <strong>⚡ 사건</strong>
+                  <ul>
+                    {summarySheet.highlights.events.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {summarySheet.highlights.promises.length > 0 && (
+                <div>
+                  <strong>🤝 약속</strong>
+                  <ul>
+                    {summarySheet.highlights.promises.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {summarySheet.highlights.relationChanges.length > 0 && (
+                <div>
+                  <strong>💞 관계 변화</strong>
+                  <ul>
+                    {summarySheet.highlights.relationChanges.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {summarySheet.highlights.keyFacts.length > 0 && (
+                <div>
+                  <strong>📌 핵심 사실</strong>
+                  <ul>
+                    {summarySheet.highlights.keyFacts.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSummarySheet(null);
+                  onOpenMemory(character.id);
+                }}
+                data-testid="summary-open-memory"
+              >
+                <IconMemory size={16} /> 기억 타임라인에서 보기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {drawer && (
         <div className="sheet-backdrop" onClick={() => setDrawer(null)} data-testid="memory-drawer">
@@ -471,10 +1147,11 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
               })}
             </div>
             <div className="pipeline-box">
-              <strong>7종 기억 검색 가중치</strong>
-              키워드 겹침 {Math.round(MEMORY_SEARCH_WEIGHTS.keyword * 100)}% · 중요도 {Math.round(MEMORY_SEARCH_WEIGHTS.importance * 100)}% · 최근성
-              (14일 반감) {Math.round(MEMORY_SEARCH_WEIGHTS.recency * 100)}% · 접근 빈도 {Math.round(MEMORY_SEARCH_WEIGHTS.frequency * 100)}% · 고정{' '}
-              {Math.round(MEMORY_SEARCH_WEIGHTS.pinned * 100)}%
+              <strong>6단계 하이브리드 기억 검색 가중치</strong>
+              키워드 겹침 {Math.round(MEMORY_HYBRID_WEIGHTS.keyword * 100)}% · BM25 {Math.round(MEMORY_HYBRID_WEIGHTS.bm25 * 100)}% · 로컬
+              임베딩 {Math.round(MEMORY_HYBRID_WEIGHTS.embedding * 100)}% · 중요도 {Math.round(MEMORY_HYBRID_WEIGHTS.importance * 100)}% ·
+              최근성(14일 반감) {Math.round(MEMORY_HYBRID_WEIGHTS.recency * 100)}% · 접근 빈도{' '}
+              {Math.round(MEMORY_HYBRID_WEIGHTS.frequency * 100)}% · 고정 {Math.round(MEMORY_HYBRID_WEIGHTS.pinned * 100)}%
               <br />
               비밀(secret) 기억은 키워드가 강하게 겹칠 때만 검색 결과에 올라옵니다.
             </div>

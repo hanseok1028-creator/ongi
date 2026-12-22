@@ -14,13 +14,30 @@ import { LocalMemoryEngineProvider } from './local-engine.js';
 import {
   buildDraftPrompt,
   buildProactivePrompt,
+  buildSummaryPrompt,
   buildSystemPrompt,
   buildUserPrompt,
   extractJsonObject,
 } from './prompt.js';
-import type { LLMProvider, ProactiveContext, ProactiveResult, ReplyContext, ReplyResult } from './types.js';
+import type {
+  LLMProvider,
+  ProactiveContext,
+  ProactiveResult,
+  ReplyContext,
+  ReplyResult,
+  SummaryContext,
+  SummaryResult,
+} from './types.js';
 
-export type { LLMProvider, ProactiveContext, ProactiveResult, ReplyContext, ReplyResult } from './types.js';
+export type {
+  LLMProvider,
+  ProactiveContext,
+  ProactiveResult,
+  ReplyContext,
+  ReplyResult,
+  SummaryContext,
+  SummaryResult,
+} from './types.js';
 
 const localProvider = new LocalMemoryEngineProvider();
 
@@ -131,6 +148,9 @@ class ExternalLLMProvider implements LLMProvider {
     }
     const content = json.content.trim();
     const actionText = typeof json.actionText === 'string' ? json.actionText.trim() : '';
+    /* 5단계: (속마음) 필드 — JSON thought 우선, 없으면 본문 괄호 독백을 분리 */
+    let thought = typeof json.thought === 'string' ? json.thought.trim() : '';
+    if (thought && !/^[\(（].*[\)）]$/.test(thought)) thought = `(${thought})`;
     const rawChoices = Array.isArray(json.choices) ? (json.choices as Record<string, unknown>[]) : [];
     const choices: MessageChoice[] = rawChoices.slice(0, 4).map((c, i) => ({
       id: `c${i + 1}`,
@@ -169,12 +189,36 @@ class ExternalLLMProvider implements LLMProvider {
     return {
       content,
       actionText,
+      thought,
       choices: choices.length > 0 ? choices : localProvider.generateReplySync(ctx).choices,
       voiceMeta,
       usedMemoryIds,
       engine: this.kind,
       extraMemories,
     };
+  }
+
+  async summarizeConversation(ctx: SummaryContext): Promise<SummaryResult> {
+    try {
+      const raw = await this.callRaw(buildSummaryPrompt(ctx), '대화 요약 JSON만 출력하세요.');
+      const json = extractJsonObject(raw);
+      if (json && typeof json.content === 'string' && json.content.trim()) {
+        const arr = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 4) : []);
+        return {
+          content: json.content.trim(),
+          highlights: {
+            events: arr(json.events),
+            promises: arr(json.promises),
+            relationChanges: arr(json.relationChanges),
+            keyFacts: arr(json.keyFacts),
+          },
+          engine: this.kind,
+        };
+      }
+    } catch {
+      /* 폴백 */
+    }
+    return localProvider.summarizeConversation(ctx);
   }
 
   async generateProactive(ctx: ProactiveContext): Promise<ProactiveResult> {
@@ -253,7 +297,9 @@ export function getAIMeta(): AIMeta {
     model: provider.model,
     notice: provider.notice,
     limits: [
-      '외부 AI 미연결 시 응답·기억 추출·감정 변화·초안 생성은 규칙 기반 로컬 메모리 엔진이 즉시 처리합니다.',
+      '외부 AI 미연결 시 응답·기억 추출·감정 변화·초안 생성·대화 요약은 규칙 기반 로컬 메모리 엔진이 즉시 처리합니다.',
+      '하이브리드 기억 검색의 BM25 와 로컬 해시/n-gram 임베딩은 외부 API 없이 결정적으로 동작하며, 외부 임베딩 API 교체 지점은 server/src/ai/retrieval.ts 의 embedText() 입니다.',
+      '스트리밍은 SSE 청크 엔드포인트로 제공되며 로컬 엔진은 타이핑 효과로 청크를 전송합니다. 외부 LLM 토큰 단위 스트리밍 어댑터는 generateReplyStream 확장 지점으로 남아 있습니다.',
       '음성 재생은 외부 TTS API 대신 기기(브라우저) 음성 합성을 사용하며, 음성 메타데이터만 저장합니다.',
       '이미지 생성은 외부 이미지 API 미연결 상태로, 캐릭터 이미지는 지정 URL 또는 기본 아바타로 표시됩니다.',
     ],

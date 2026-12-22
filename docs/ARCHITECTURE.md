@@ -425,3 +425,31 @@ ai-roleplay/
 ├─ screenshots/                 검증 스크린샷
 └─ README.md
 ```
+
+---
+
+## 8. 5~6단계 구현 메모 (2026-12-22)
+
+### 8.1 스키마 v3 추가분 (`server/src/db.ts`)
+- `conversations`: `mode(free|story|roleplay)`, `reply_length(short|normal|long)`, `formality_mode(auto|polite|casual)`, `pinned`, `archived`, `summary_covered_count`, `last_summary_at`
+- `messages`: `thought_text` — `(속마음)` 독백 저장
+- `memory_conflicts`: `id, user_id, character_id, old_memory_id, new_memory_id, status(open|kept_old|replaced|merged), created_at, resolved_at`
+- `conversation_summaries`: `id, user_id, conversation_id, character_id, world_id, content, highlights(JSON), message_count, from_message_count, created_memory_ids(JSON), created_at`
+- 기존 DB는 `migrate()`에서 `addColumnIfMissing` 로 비파괴 마이그레이션된다. 백업/복원은 새 두 테이블도 같은 `user_id` 범위로 포함한다.
+
+### 8.2 5단계 — 대화 파이프라인 확장
+- `ReplyContext` 에 `mode · replyLength · formalityMode` 추가. 로컬 엔진은 모드별 선택지(`STORY_CHOICES` / `ROLEPLAY_CHOICES`)·행동 풀·스토리 훅·길이 애드덤·속마음 풀을 사용하고, 외부 LLM 프롬프트(`prompt.ts`)는 같은 설정을 지시문으로 반영한다.
+- 응답 메시지 `emotion_delta` 에는 이번 턴의 실제 감정 변화량(분석 델타 + 베이스라인 회귀 반영)을 저장해 UI 뱃지(`호감 +15 · 기쁨 +11 · 설렘 +8`)로 표시한다.
+- `stage.ts` 가 지배 감정·기분·캐릭터 `expressions` 슬롯·현재 `character_schedules` 시간대 장소로 표정/장소/기분 슬롯을 계산한다.
+- 대화 관리 API: `PATCH/DELETE /conversations/:id`, `POST /conversations/:id/regenerate`, `POST /conversations/:id/undo`, `POST /conversations/:id/messages/:messageId/edit|branch`, `POST /conversations/:id/summarize`, `POST /conversations/:id/messages/stream`(SSE: accepted → chunk → done). 모든 경로는 대화 소유자 `user_id` 를 검증한다.
+
+### 8.3 6단계 — 하이브리드 검색 · 요약 · 충돌 · 타임라인
+- `ai/retrieval.ts`: BM25(k1=1.2, b=0.75, 조사 제거 단어 + 한글 2-gram)와 로컬 해시/n-gram 임베딩(128차원, L2 정규화, 코사인 유사도)을 제공. `searchMemories(memories, query, { mode })` 는 `hybrid|keyword|embedding` 모드별 가중치로 `score_breakdown`(keyword·bm25·embedding·importance·recency·frequency·pinned)을 반환한다.
+  - hybrid: 키워드 25% · BM25 20% · 임베딩 15% · 중요도 20% · 최근성 10% · 빈도 5% · 고정 5%
+  - embedding: 임베딩 50% · BM25 15% · 키워드 10% · 중요도 13% · 최근성 7% · 빈도 3% · 고정 2%
+  - keyword: 기존 키워드 45% · 중요도 30% · 최근성 15% · 빈도 5% · 고정 5%
+- `ai/summarizer.ts` + `services/summaryService.ts`: 12메시지마다 자동 또는 수동 요약 → `conversation_summaries` 저장 + `대화 요약`(long_term), `사건`·`약속`(event), `관계 변화`(relation), `핵심 사실`(person) 기억으로 압축 저장. 외부 LLM 은 `buildSummaryPrompt` 로 같은 구조의 요약을 요청하고 실패 시 로컬 요약기로 폴백한다.
+- 충돌 해결: `GET /api/memories/conflicts`, `POST /api/memories/conflicts/:id/resolve` (`keep_old`: 새 기억 삭제 / `replace`: 기존 삭제 / `merge`: 두 내용·키워드·중요도 병합). 잠긴 기억은 삭제·교체가 409로 차단된다.
+- 타임라인: `GET /api/memories/timeline?characterId=` — KST 날짜 그룹, 기억 + 대화 요약 항목, `sourceMessageId`·`conversationId` 로 원본 대화 점프.
+- 내보내기: `GET /api/memories/export` — 현재 사용자 소유 기억만 `zeta-memory-export` JSON 으로 반환.
+- 단기→장기 승격: `shouldPromoteShortTerm` — 잠금 기억 제외, 1일 이상 + (중요도 45 이상 OR 접근 2회 이상 OR 2일 이상+중요도 35 이상+접근 1회), 승격 시 중요도 +5.

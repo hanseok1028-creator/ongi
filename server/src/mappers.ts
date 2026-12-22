@@ -5,8 +5,15 @@ import type {
   CharacterOutfit,
   CharacterRelation,
   CharacterSchedule,
+  ChatMode,
   Conversation,
+  ConversationSummary,
+  ConversationSummaryHighlights,
   EmotionStateRow,
+  FormalityMode,
+  MemoryConflict,
+  MemoryConflictStatus,
+  ReplyLength,
   Message,
   MessageChoice,
   Memory,
@@ -227,6 +234,9 @@ export function rowToRelation(r: Row): CharacterRelation {
 }
 
 export function rowToConversation(r: Row): Conversation {
+  const mode = String(r.mode ?? 'free');
+  const replyLength = String(r.reply_length ?? 'normal');
+  const formalityMode = String(r.formality_mode ?? 'auto');
   return {
     id: String(r.id),
     characterId: String(r.character_id),
@@ -238,6 +248,13 @@ export function rowToConversation(r: Row): Conversation {
     lastUserAt: r.last_user_at ? String(r.last_user_at) : undefined,
     lastProactiveAt: r.last_proactive_at ? String(r.last_proactive_at) : null,
     createdAt: String(r.created_at),
+    mode: (['free', 'story', 'roleplay'].includes(mode) ? mode : 'free') as ChatMode,
+    replyLength: (['short', 'normal', 'long'].includes(replyLength) ? replyLength : 'normal') as ReplyLength,
+    formalityMode: (['auto', 'polite', 'casual'].includes(formalityMode) ? formalityMode : 'auto') as FormalityMode,
+    pinned: !!r.pinned,
+    archived: !!r.archived,
+    summaryCoveredCount: Number(r.summary_covered_count ?? 0),
+    lastSummaryAt: r.last_summary_at ? String(r.last_summary_at) : null,
   };
 }
 
@@ -249,6 +266,7 @@ export function rowToMessage(r: Row): Message {
     role: String(r.role) as Message['role'],
     content: String(r.content),
     actionText: String(r.action_text ?? ''),
+    thought: String(r.thought_text ?? ''),
     choices: safeJsonParse<MessageChoice[]>(r.choices, []),
     emotionDelta: safeJsonParse<Message['emotionDelta']>(r.emotion_delta, {}),
     memoriesUsed: safeJsonParse<MemoryHitBrief[]>(r.memories_used, []),
@@ -257,6 +275,43 @@ export function rowToMessage(r: Row): Message {
     proactive: !!r.proactive,
     engine: String(r.engine ?? 'local'),
     createdAt: String(r.created_at),
+  };
+}
+
+export function rowToSummary(r: Row): ConversationSummary {
+  const rawHighlights = safeJsonParse<Partial<ConversationSummaryHighlights>>(r.highlights, {});
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    conversationId: String(r.conversation_id),
+    characterId: String(r.character_id),
+    worldId: String(r.world_id),
+    characterName: r.character_name ? String(r.character_name) : undefined,
+    content: String(r.content),
+    highlights: {
+      events: Array.isArray(rawHighlights.events) ? rawHighlights.events.map(String) : [],
+      promises: Array.isArray(rawHighlights.promises) ? rawHighlights.promises.map(String) : [],
+      relationChanges: Array.isArray(rawHighlights.relationChanges) ? rawHighlights.relationChanges.map(String) : [],
+      keyFacts: Array.isArray(rawHighlights.keyFacts) ? rawHighlights.keyFacts.map(String) : [],
+    },
+    messageCount: Number(r.message_count ?? 0),
+    fromMessageCount: Number(r.from_message_count ?? 0),
+    createdMemoryIds: safeJsonParse<string[]>(r.created_memory_ids, []),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function rowToConflict(r: Row): MemoryConflict {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    characterId: String(r.character_id),
+    characterName: r.character_name ? String(r.character_name) : undefined,
+    oldMemoryId: String(r.old_memory_id),
+    newMemoryId: String(r.new_memory_id),
+    status: String(r.status ?? 'open') as MemoryConflictStatus,
+    createdAt: String(r.created_at),
+    resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
   };
 }
 

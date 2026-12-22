@@ -1,10 +1,13 @@
 import {
+  MEMORY_EMBEDDING_WEIGHTS,
+  MEMORY_HYBRID_WEIGHTS,
   MEMORY_SEARCH_WEIGHTS,
   MEMORY_TYPE_META,
   type Memory,
   type MemoryAccessScope,
   type MemoryScoreBreakdown,
   type MemoryType,
+  type RetrievalMode,
 } from '@ai-roleplay/shared';
 import {
   clamp,
@@ -19,6 +22,7 @@ import {
   tokenizeForSearch,
   tokenizeWords,
 } from './text.js';
+import { bm25Scores, cosineSimilarity, documentTokens, embedText } from './retrieval.js';
 
 export interface ScoredMemory extends Memory {
   score: number;
@@ -28,21 +32,32 @@ export interface ScoredMemory extends Memory {
 export interface SearchOptions {
   nowIso?: string;
   limit?: number;
+  /** 6단계: hybrid(기본) | keyword(기존) | embedding(로컬 임베딩 중심) */
+  mode?: RetrievalMode;
+}
+
+export function weightsForRetrievalMode(mode: RetrievalMode): Record<string, number> {
+  if (mode === 'keyword') return { ...MEMORY_SEARCH_WEIGHTS };
+  if (mode === 'embedding') return { ...MEMORY_EMBEDDING_WEIGHTS };
+  return { ...MEMORY_HYBRID_WEIGHTS };
 }
 
 /**
- * 7종 기억 검색 파이프라인 (결정적 · 설명 가능).
- * 1) 세계관/캐릭터 격리 필터 (호출자가 이미 character_id + world_id 로 조회)
- * 2) 키워드 겹침 (단어 + 한글 2-gram)
- * 3) 중요도 · 최근성(14일 반감) · 접근 빈도 · 고정(pinned) 가중 합산
- * 4) 비밀(secret) 기억은 키워드가 충분히 강하게 겹칠 때만 노출
- * 5) 상위 K 개 반환 + 점수 근거(breakdown) 첨부
+ * 7종 기억 검색 파이프라인 (결정적 · 설명 가능) — 6단계 하이브리드 고도화.
+ * 1) 세계관/캐릭터 격리 필터 (호출자가 이미 user_id + character_id 로 조회)
+ * 2) 어휘 신호: 기존 키워드 겹침(조사 제거 단어 + 한글 2-gram) + BM25(TF-IDF 포화)
+ * 3) 의미 신호(옵션): 로컬 해시/n-gram 임베딩 벡터의 코사인 유사도
+ * 4) 중요도 · 최근성(14일 반감) · 접근 빈도 · 고정(pinned) 가중 합산
+ * 5) 비밀(secret) 기억은 키워드가 충분히 강하게 겹칠 때만 노출
+ * 6) 상위 K 개 반환 + retrieval_mode · score_breakdown 첨부
  */
 export function searchMemories(
   memories: Memory[],
   query: string,
   opts: SearchOptions = {},
 ): ScoredMemory[] {
+  const mode: RetrievalMode = opts.mode ?? 'hybrid';
+  const weights = weightsForRetrievalMode(mode);
   const nowMs = opts.nowIso ? Date.parse(opts.nowIso) : Date.now();
   const limit = opts.limit ?? 5;
   const q = tokenizeForSearch(query);
@@ -52,8 +67,18 @@ export function searchMemories(
   /* "내가/나는/플레이어" 처럼 플레이어 본인을 묻는 질의면 플레이어 관련 기억을 우대한다 */
   const queryAboutPlayer = /(?:^|\s)(?:내|나|내가|나는|저|제|제가|저는|플레이어)/.test(query);
 
+  /* 6단계: 후보 전체 기준 BM25 + 로컬 임베딩 벡터를 한 번에 계산 */
+  const useBm25 = mode !== 'keyword';
+  const useEmbedding = mode !== 'keyword';
+  const queryTerms = [...q.words, ...q.bigrams, ...q.bigrams];
+  const docTexts = memories.map((m) => `${m.content} ${m.keywords.join(' ')}`);
+  const docsTokens = useBm25 ? docTexts.map((t) => documentTokens(t)) : [];
+  const bm25 = useBm25 ? bm25Scores(queryTerms, docsTokens) : [];
+  const queryVec = useEmbedding && hasQuery ? embedText(query) : [];
+
   const scored: ScoredMemory[] = [];
-  for (const m of memories) {
+  for (let idx = 0; idx < memories.length; idx += 1) {
+    const m = memories[idx];
     const memWords = new Set<string>([
       ...m.keywords.map((k) => stripParticle(String(k).toLowerCase())).filter(Boolean),
       ...tokenizeWords(m.content),
@@ -94,21 +119,47 @@ export function searchMemories(
     const frequencyScore = clamp(Math.log1p(m.accessCount) / Math.log(11), 0, 1);
     const pinnedScore = m.pinned ? 1 : 0;
 
+    /* BM25 정규화 점수 (0~1) */
+    const bm25Norm = useBm25 && hasQuery ? bm25[idx]?.normalized ?? 0 : 0;
+    /* 로컬 임베딩 코사인 유사도 (0~1). 아주 낮은 우연 일치는 0 으로 눌러 노이즈를 줄인다. */
+    let embSim = 0;
+    if (useEmbedding && hasQuery) {
+      const sim = cosineSimilarity(queryVec, embedText(docTexts[idx]));
+      embSim = sim >= 0.18 ? sim : 0;
+    }
+
     const breakdown: MemoryScoreBreakdown = {
-      keyword: round3(keywordScoreClamped * MEMORY_SEARCH_WEIGHTS.keyword),
-      importance: round3(importanceScore * MEMORY_SEARCH_WEIGHTS.importance),
-      recency: round3(recencyScore * MEMORY_SEARCH_WEIGHTS.recency),
-      frequency: round3(frequencyScore * MEMORY_SEARCH_WEIGHTS.frequency),
-      pinned: round3(pinnedScore * MEMORY_SEARCH_WEIGHTS.pinned),
+      keyword: round3(keywordScoreClamped * (weights.keyword ?? 0)),
+      importance: round3(importanceScore * (weights.importance ?? 0)),
+      recency: round3(recencyScore * (weights.recency ?? 0)),
+      frequency: round3(frequencyScore * (weights.frequency ?? 0)),
+      pinned: round3(pinnedScore * (weights.pinned ?? 0)),
+      bm25: round3(bm25Norm * (weights.bm25 ?? 0)),
+      embedding: round3(embSim * (weights.embedding ?? 0)),
     };
     const total = round3(
-      breakdown.keyword + breakdown.importance + breakdown.recency + breakdown.frequency + breakdown.pinned,
+      breakdown.keyword +
+        breakdown.importance +
+        breakdown.recency +
+        breakdown.frequency +
+        breakdown.pinned +
+        (breakdown.bm25 ?? 0) +
+        (breakdown.embedding ?? 0),
     );
-    scored.push({ ...m, score: total, scoreBreakdown: breakdown });
+    scored.push({ ...m, score: total, scoreBreakdown: breakdown, score_breakdown: breakdown });
   }
 
   scored.sort((a, b) => b.score - a.score || b.importance - a.importance || a.createdAt.localeCompare(b.createdAt));
   return scored.slice(0, limit);
+}
+
+/** 목록 검색(q) 화면에서 관련 기억만 남기는 판정 — 모드별 어휘/의미 신호 합 */
+export function isRelevantHit(m: Memory): boolean {
+  const b = m.scoreBreakdown;
+  if (!b) return true;
+  const lexical = (b.keyword ?? 0) > 0 || (b.bm25 ?? 0) > 0;
+  const semantic = (b.embedding ?? 0) > 0.04;
+  return lexical || semantic;
 }
 
 function round3(n: number): number {
@@ -399,11 +450,19 @@ export function defaultImportanceFor(type: MemoryType): number {
   return MEMORY_TYPE_META[type].defaultImportance;
 }
 
-/** short_term → long_term 승격 규칙: 2일 이상 지난 단기 기억 중 중요도 45 이상 */
+/**
+ * 6단계 short_term → long_term 자동 승격 규칙.
+ * · 잠금(locked) 기억은 타입을 바꾸지 않는다.
+ * · 1일 이상 지났고 (중요도 45 이상 OR 접근 2회 이상 OR 중요도 35 이상 + 접근 1회 + 2일 경과)이면 승격.
+ */
 export function shouldPromoteShortTerm(m: Memory, nowMs = Date.now()): boolean {
-  if (m.type !== 'short_term') return false;
+  if (m.type !== 'short_term' || m.locked) return false;
   const ageDays = (nowMs - Date.parse(m.createdAt)) / 86_400_000;
-  return ageDays >= 2 && m.importance >= 45;
+  if (ageDays < 1) return false;
+  if (m.importance >= 45) return true;
+  if (m.accessCount >= 2 && m.importance >= 25) return true;
+  if (ageDays >= 2 && m.importance >= 35 && m.accessCount >= 1) return true;
+  return false;
 }
 
 /** 시드 헬퍼: 문장에서 키워드 배열을 JSON 문자열로 */

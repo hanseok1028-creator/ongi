@@ -1,16 +1,28 @@
 import {
+  AUTO_SUMMARY_EVERY_MESSAGES,
+  CHAT_MODES,
+  FORMALITY_MODES,
   MEMORY_TYPE_META,
+  REPLY_LENGTHS,
+  type BranchResponse,
   type Character,
+  type ChatMode,
   type Conversation,
   type ConversationDetailResponse,
   type ConversationListResponse,
+  type ConversationSummary,
+  type EmotionKey,
   type EmotionStateRow,
+  type FormalityMode,
   type Memory,
   type MemoryHitBrief,
   type MemoryType,
   type Message,
   type MessageChoice,
+  type RegenerateResponse,
+  type ReplyLength,
   type SendMessageResponse,
+  type UndoResponse,
   type VoiceMeta,
   type World,
   type WorldEvent,
@@ -21,13 +33,17 @@ import { rowToCharacter, rowToConversation, rowToMessage, rowToWorld, memoryToBr
 import { advanceClock, getClock, getConversationRow, getMessages, tickClock, worldRowByIdOrSlug } from './store.js';
 import {
   countsByType,
+  createConflict,
   getEmotionState,
   insertMemory,
   listMemories,
+  listSummariesByConversation,
   markConflict,
   saveEmotionState,
   touchMemories,
 } from './memoryStore.js';
+import { computeStage } from './stage.js';
+import { countMessages, summarizeConversation } from './summaryService.js';
 import { getProvider, getLocalProvider } from '../ai/provider.js';
 import {
   applyEmotionDelta,
@@ -72,6 +88,7 @@ function insertMessageRow(input: {
   role: 'user' | 'character' | 'system';
   content: string;
   actionText?: string;
+  thought?: string;
   choices?: MessageChoice[];
   emotionDelta?: Record<string, number>;
   memoriesUsed?: MemoryHitBrief[];
@@ -83,14 +100,15 @@ function insertMessageRow(input: {
 }): Message {
   const id = input.id ?? uid('msg');
   db.prepare(
-    `INSERT INTO messages(id, conversation_id, role, content, action_text, choices, emotion_delta, memories_used, memories_extracted, voice_meta, proactive, engine, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages(id, conversation_id, role, content, action_text, thought_text, choices, emotion_delta, memories_used, memories_extracted, voice_meta, proactive, engine, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.conversationId,
     input.role,
     input.content,
     input.actionText ?? '',
+    input.thought ?? '',
     JSON.stringify(input.choices ?? []),
     JSON.stringify(input.emotionDelta ?? {}),
     JSON.stringify(input.memoriesUsed ?? []),
@@ -133,24 +151,32 @@ function localVoice(character: Character, values: EmotionValues, text: string): 
 }
 
 /** 캐릭터와의 대화를 가져오거나 새로 시작한다 (첫 인사 메시지 1개 생성). */
-export function createConversation(userId: string, characterId: string): Conversation {
+export function createConversation(
+  userId: string,
+  characterId: string,
+  opts: { fresh?: boolean; mode?: ChatMode; title?: string } = {},
+): Conversation {
   const character = characterRow(characterId);
   if (!character || !characterAccessible(userId, character)) {
     throw Object.assign(new Error('캐릭터를 찾을 수 없습니다.'), { status: 404 });
   }
-  const existing = db
-    .prepare('SELECT * FROM conversations WHERE user_id = ? AND character_id = ? ORDER BY last_message_at DESC LIMIT 1')
-    .get(userId, characterId);
-  if (existing) return rowToConversation(existing as Record<string, unknown>);
+  if (!opts.fresh) {
+    const existing = db
+      .prepare('SELECT * FROM conversations WHERE user_id = ? AND character_id = ? AND archived = 0 ORDER BY pinned DESC, last_message_at DESC LIMIT 1')
+      .get(userId, characterId);
+    if (existing) return rowToConversation(existing as Record<string, unknown>);
+  }
 
   const world = worldOf(character);
   tickClock(world.id);
   const id = uid('conv');
   const ts = nowIso();
+  const mode: ChatMode = opts.mode && (CHAT_MODES as readonly string[]).includes(opts.mode) ? opts.mode : 'free';
+  const title = (opts.title ?? '').trim().slice(0, 80) || character.name;
   db.prepare(
-    `INSERT INTO conversations(id, character_id, world_id, user_id, title, unread_count, last_message_at, last_user_at, last_proactive_at, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, ?)`,
-  ).run(id, character.id, world.id, userId, character.name, ts, ts, ts);
+    `INSERT INTO conversations(id, character_id, world_id, user_id, title, unread_count, last_message_at, last_user_at, last_proactive_at, created_at, mode)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)`,
+  ).run(id, character.id, world.id, userId, title, ts, ts, ts, mode);
 
   const emotions = getEmotionState(userId, character.id);
   const parsed = parseGreeting(character.greeting || '…안녕.');
@@ -167,6 +193,9 @@ export function createConversation(userId: string, characterId: string): Convers
     intent: 'greeting',
     mood: 'calm',
     seed: hashString(id),
+    mode,
+    replyLength: 'normal',
+    formalityMode: 'auto',
   };
   const gen = getLocalProvider().generateReplySync(pseudoCtx);
   insertMessageRow({
@@ -174,6 +203,7 @@ export function createConversation(userId: string, characterId: string): Convers
     role: 'character',
     content: parsed.content,
     actionText: parsed.actionText,
+    thought: gen.thought ?? '',
     choices: gen.choices,
     voiceMeta: localVoice(character, emotions.values, parsed.content),
     engine: 'local',
@@ -191,7 +221,7 @@ function parseGreeting(greeting: string): { actionText: string; content: string 
 export async function listConversations(userId: string): Promise<ConversationListResponse> {
   await processProactive(userId);
   const rows = db
-    .prepare('SELECT * FROM conversations WHERE user_id = ? ORDER BY last_message_at DESC')
+    .prepare('SELECT * FROM conversations WHERE user_id = ? ORDER BY pinned DESC, last_message_at DESC')
     .all(userId) as Record<string, unknown>[];
   const conversations: Conversation[] = rows.map((r) => {
     const conv = rowToConversation(r);
@@ -200,6 +230,10 @@ export async function listConversations(userId: string): Promise<ConversationLis
     const lastMsgRow = db
       .prepare('SELECT role, content, proactive FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
       .get(conv.id) as { role: 'user' | 'character' | 'system'; content: string; proactive: number } | undefined;
+    const msgCount = db.prepare('SELECT COUNT(*) AS c FROM messages WHERE conversation_id = ?').get(conv.id) as { c: number };
+    const sumCount = db
+      .prepare('SELECT COUNT(*) AS c FROM conversation_summaries WHERE conversation_id = ? AND user_id = ?')
+      .get(conv.id, userId) as { c: number };
     return {
       ...conv,
       character: ch ? { id: ch.id, name: ch.name, imageUrl: ch.imageUrl, color: ch.color, tagline: ch.tagline } : undefined,
@@ -207,6 +241,8 @@ export async function listConversations(userId: string): Promise<ConversationLis
       lastMessagePreview: lastMsgRow ? truncate(lastMsgRow.content, 60) : '',
       lastMessageRole: lastMsgRow?.role,
       hasProactive: conv.unreadCount > 0,
+      messageCount: Number(msgCount.c),
+      summaryCount: Number(sumCount.c),
     };
   });
   return { conversations, unreadTotal: conversations.reduce((s, c) => s + c.unreadCount, 0) };
@@ -221,14 +257,18 @@ export async function getConversationDetail(conversationId: string, userId: stri
   if (!character) throw Object.assign(new Error('character not found'), { status: 404 });
   const world = worldOf(character);
   const clock = tickClock(world.id);
+  const emotions = getEmotionState(userId, character.id);
+  const detailConv = getConversationRow(conv.id)!;
   return {
-    conversation: conv,
+    conversation: detailConv,
     character,
     world,
     messages: getMessages(conv.id),
-    emotions: getEmotionState(userId, character.id),
+    emotions,
     clock,
     memories: listMemories(character.id, userId),
+    stage: computeStage(character, world, clock, emotions),
+    summaries: listSummariesByConversation(conv.id, userId),
   };
 }
 
@@ -379,15 +419,27 @@ export async function sendMessage(conversationId: string, userId: string, input:
       sourceMessageId: userMsgId,
       createdAt: nowIsoStr,
     });
+    /* 6단계: 충돌 쌍(기존 ↔ 새 기억)을 별도 테이블에 기록해 검토 UI 에서 해결할 수 있게 한다 */
+    for (const old of conflicting) {
+      createConflict({
+        userId,
+        characterId: character.id,
+        oldMemoryId: old.id,
+        newMemoryId: created.id,
+        createdAt: nowIsoStr,
+      });
+    }
     extracted.push(created);
     existingMutable.push(created);
   }
 
-  /* 1-b. 단기 → 장기 승격 규칙 (2일 이상 + 중요도 45 이상, 잠금 제외) */
+  /* 1-b. 단기 → 장기 승격 규칙 (6단계: 중요도·접근 횟수·잠금 보호) */
   const nowMs = Date.parse(nowIsoStr);
   for (const m of existingMutable) {
-    if (shouldPromoteShortTerm(m, nowMs) && !m.locked) {
-      db.prepare(`UPDATE memories SET type = 'long_term', updated_at = ? WHERE id = ?`).run(nowIsoStr, m.id);
+    if (shouldPromoteShortTerm(m, nowMs)) {
+      db.prepare(
+        `UPDATE memories SET type = 'long_term', importance = MIN(100, importance + 5), updated_at = ? WHERE id = ?`,
+      ).run(nowIsoStr, m.id);
       m.type = 'long_term';
     }
   }
@@ -419,11 +471,11 @@ export async function sendMessage(conversationId: string, userId: string, input:
     createdAt: nowIsoStr,
   });
 
-  /* 4. 장기 기억 검색 (추출된 새 기억 포함) */
+  /* 4. 장기 기억 검색 — 6단계 하이브리드(키워드+BM25+로컬 임베딩) */
   const query = `${content} ${action}`.trim();
-  const hits = searchMemories(existingMutable, query, { nowIso: nowIsoStr, limit: 5 });
+  const hits = searchMemories(existingMutable, query, { nowIso: nowIsoStr, limit: 5, mode: 'hybrid' });
 
-  /* 5. 응답 생성 (외부 LLM 실패 시 로컬 엔진 자동 폴백) */
+  /* 5. 응답 생성 (외부 LLM 실패 시 로컬 엔진 자동 폴백) — 모드·길이·말투 반영 */
   const provider = getProvider();
   const seed = hashString(`${conv.id}:${userMsgId}`);
   const ctx: ReplyContext = {
@@ -440,6 +492,9 @@ export async function sendMessage(conversationId: string, userId: string, input:
     mood,
     seed,
     newMemoryIds: extracted.map((m) => m.id),
+    mode: conv.mode,
+    replyLength: conv.replyLength,
+    formalityMode: conv.formalityMode,
   };
 
   let reply;
@@ -492,6 +547,14 @@ export async function sendMessage(conversationId: string, userId: string, input:
     .map((m) => ({ ...memoryToBrief(m), score: m.score ?? 0 }));
   touchMemories(usedMemories.map((m) => m.id));
 
+  /* 3-b. 이번 턴의 실제 감정 변화량 (UI 뱃지: 예 — 호감 +6 · 설렘 +4) */
+  const actualDelta: Partial<Record<EmotionKey, number>> = {};
+  for (const k of Object.keys(nextValues) as EmotionKey[]) {
+    const diff = Math.round((nextValues[k] ?? 0) - (emotionRow.values[k] ?? 0));
+    if (diff === 0) continue;
+    if (Math.abs(diff) >= 2 || (analysis.delta[k] ?? 0) !== 0) actualDelta[k] = diff;
+  }
+
   /* 8. 응답 메시지 저장 */
   const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000)); // 대화 한 턴에 세계 시간 몇 분 경과
   const replyCreatedAt = new Date().toISOString();
@@ -500,8 +563,9 @@ export async function sendMessage(conversationId: string, userId: string, input:
     role: 'character',
     content: reply.content,
     actionText: reply.actionText,
+    thought: reply.thought ?? '',
     choices: reply.choices,
-    emotionDelta: {},
+    emotionDelta: actualDelta as Record<string, number>,
     memoriesUsed: usedMemories,
     memoriesExtracted: [],
     voiceMeta: reply.voiceMeta,
@@ -539,6 +603,21 @@ export async function sendMessage(conversationId: string, userId: string, input:
     });
   }
 
+  /* 11. 6단계: 일정 메시지 수(기본 12)마다 자동 대화 요약 → 장기/사건 기억 압축 저장 */
+  let autoSummary: ConversationSummary | null = null;
+  let summaryMemories: Memory[] = [];
+  const initialConv = getConversationRow(conv.id)!;
+  const totalMessages = countMessages(conv.id);
+  if (totalMessages - initialConv.summaryCoveredCount >= AUTO_SUMMARY_EVERY_MESSAGES) {
+    try {
+      const summarized = await summarizeConversation(conv.id, userId, { auto: true });
+      autoSummary = summarized.summary;
+      summaryMemories = summarized.createdMemories;
+    } catch (err) {
+      console.warn('[summary] 자동 요약 실패:', (err as Error).message);
+    }
+  }
+
   return {
     conversation: getConversationRow(conv.id)!,
     userMessage,
@@ -549,6 +628,293 @@ export async function sendMessage(conversationId: string, userId: string, input:
     conflicts,
     clock: clockAfter,
     events,
+    stage: computeStage(character, world, clockAfter, savedEmotions),
+    summary: autoSummary,
+    summaryMemories,
+  };
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 5단계: 대화 세션 관리 · 재응답 · 되돌리기/편집/분기
+ * 모든 함수는 대화 소유자(user_id)를 검증한다.
+ * ──────────────────────────────────────────────────────────── */
+
+function ownedConversation(conversationId: string, userId: string): Conversation {
+  const conv = getConversationRow(conversationId);
+  if (!conv) throw Object.assign(new Error('conversation not found'), { status: 404 });
+  if (conv.userId !== userId) throw Object.assign(new Error('이 대화에 접근할 수 없습니다.'), { status: 403 });
+  return conv;
+}
+
+function orderedMessageIds(conversationId: string): string[] {
+  const rows = db
+    .prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC')
+    .all(conversationId) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+function refreshConversationAfterTrim(conversationId: string): { remaining: number; lastAt: string | null } {
+  const remaining = countMessages(conversationId);
+  const lastRow = db
+    .prepare('SELECT created_at FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    .get(conversationId) as { created_at?: string } | undefined;
+  const lastAt = lastRow?.created_at ?? null;
+  if (lastAt) {
+    db.prepare(
+      'UPDATE conversations SET last_message_at = ?, summary_covered_count = MIN(summary_covered_count, ?) WHERE id = ?',
+    ).run(lastAt, remaining, conversationId);
+  } else {
+    db.prepare('UPDATE conversations SET summary_covered_count = 0 WHERE id = ?').run(conversationId);
+  }
+  return { remaining, lastAt };
+}
+
+export function updateConversation(
+  conversationId: string,
+  userId: string,
+  patch: {
+    title?: string;
+    mode?: ChatMode;
+    replyLength?: ReplyLength;
+    formalityMode?: FormalityMode;
+    pinned?: boolean;
+    archived?: boolean;
+  },
+): Conversation {
+  ownedConversation(conversationId, userId);
+  const sets: string[] = [];
+  const params: (string | number)[] = [];
+  if (patch.title !== undefined) {
+    const title = String(patch.title).trim().slice(0, 80);
+    if (!title) throw Object.assign(new Error('대화 제목을 입력해 주세요.'), { status: 400 });
+    sets.push('title = ?');
+    params.push(title);
+  }
+  if (patch.mode !== undefined) {
+    if (!(CHAT_MODES as readonly string[]).includes(patch.mode)) {
+      throw Object.assign(new Error('올바른 대화 모드가 아닙니다.'), { status: 400 });
+    }
+    sets.push('mode = ?');
+    params.push(patch.mode);
+  }
+  if (patch.replyLength !== undefined) {
+    if (!(REPLY_LENGTHS as readonly string[]).includes(patch.replyLength)) {
+      throw Object.assign(new Error('올바른 응답 길이가 아닙니다.'), { status: 400 });
+    }
+    sets.push('reply_length = ?');
+    params.push(patch.replyLength);
+  }
+  if (patch.formalityMode !== undefined) {
+    if (!(FORMALITY_MODES as readonly string[]).includes(patch.formalityMode)) {
+      throw Object.assign(new Error('올바른 말투 설정이 아닙니다.'), { status: 400 });
+    }
+    sets.push('formality_mode = ?');
+    params.push(patch.formalityMode);
+  }
+  for (const flag of ['pinned', 'archived'] as const) {
+    if (patch[flag] !== undefined) {
+      sets.push(`${flag} = ?`);
+      params.push(patch[flag] ? 1 : 0);
+    }
+  }
+  if (sets.length === 0) return ownedConversation(conversationId, userId);
+  params.push(conversationId);
+  db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  return getConversationRow(conversationId)!;
+}
+
+export function deleteConversation(conversationId: string, userId: string): { ok: boolean; id: string } {
+  ownedConversation(conversationId, userId);
+  db.prepare('DELETE FROM conversations WHERE id = ?').run(conversationId);
+  return { ok: true, id: conversationId };
+}
+
+/** 마지막 캐릭터 응답을 지우고 같은 사용자 메시지로 다시 생성한다. */
+export async function regenerateReply(
+  conversationId: string,
+  userId: string,
+  messageId?: string,
+): Promise<RegenerateResponse> {
+  const conv = ownedConversation(conversationId, userId);
+  const character = characterRow(conv.characterId);
+  if (!character) throw Object.assign(new Error('character not found'), { status: 404 });
+  const world = worldOf(character);
+  const messages = getMessages(conv.id);
+  const last = messages[messages.length - 1];
+  const target = messageId ? messages.find((m) => m.id === messageId) : last;
+  if (!target || target.role !== 'character') {
+    throw Object.assign(new Error('다시 생성할 캐릭터 응답을 찾을 수 없습니다.'), { status: 400 });
+  }
+  if (!last || target.id !== last.id) {
+    throw Object.assign(new Error('마지막 응답만 다시 생성할 수 있습니다.'), { status: 409 });
+  }
+  const idx = messages.findIndex((m) => m.id === target.id);
+  const prevMessages = messages.slice(0, idx);
+  let userMsg: Message | null = null;
+  for (let i = prevMessages.length - 1; i >= 0; i -= 1) {
+    if (prevMessages[i].role === 'user') {
+      userMsg = prevMessages[i];
+      break;
+    }
+  }
+  if (!userMsg) throw Object.assign(new Error('다시 생성할 사용자 메시지가 없습니다.'), { status: 400 });
+
+  db.prepare('DELETE FROM messages WHERE id = ?').run(target.id);
+
+  const clockBefore = tickClock(world.id);
+  const emotions = getEmotionState(userId, character.id);
+  const allMemories = listMemories(character.id, userId);
+  const query = `${userMsg.content} ${userMsg.actionText}`.trim();
+  const hits = searchMemories(allMemories, query, { limit: 5, mode: 'hybrid' });
+  const intent = detectIntent(userMsg.content || userMsg.actionText);
+  const mood = moodFromEmotions(emotions.values);
+  const seed = hashString(`${conv.id}:${target.id}:regen:${Date.now()}`);
+  const ctx: ReplyContext = {
+    character,
+    world,
+    clock: clockBefore,
+    history: prevMessages.slice(-30),
+    userText: userMsg.content || userMsg.actionText,
+    actionText: userMsg.actionText,
+    memories: hits,
+    emotions: emotions.values,
+    emotionRow: emotions,
+    intent,
+    mood,
+    seed,
+    newMemoryIds: userMsg.memoriesExtracted.map((m) => m.id),
+    mode: conv.mode,
+    replyLength: conv.replyLength,
+    formalityMode: conv.formalityMode,
+  };
+  const provider = getProvider();
+  let reply: Awaited<ReturnType<typeof provider.generateReply>>;
+  try {
+    reply = await provider.generateReply(ctx);
+  } catch (err) {
+    reply = getLocalProvider().generateReplySync(ctx);
+    console.warn('[ai] 외부 LLM 실패 → 로컬 엔진 폴백:', (err as Error).message);
+  }
+  const hitsById = new Map(hits.map((h) => [h.id, h]));
+  const usedMemories: MemoryHitBrief[] = reply.usedMemoryIds
+    .map((id) => hitsById.get(id))
+    .filter((m): m is NonNullable<typeof m> => !!m)
+    .map((m) => ({ ...memoryToBrief(m), score: m.score ?? 0 }));
+  touchMemories(usedMemories.map((m) => m.id));
+  const clockAfter = advanceClock(world.id, Math.min(0.05, 0.005 + reply.content.length / 8000));
+  const replyCreatedAt = new Date().toISOString();
+  const replyMessage = insertMessageRow({
+    conversationId: conv.id,
+    role: 'character',
+    content: reply.content,
+    actionText: reply.actionText,
+    thought: reply.thought ?? '',
+    choices: reply.choices,
+    emotionDelta: {},
+    memoriesUsed: usedMemories,
+    voiceMeta: reply.voiceMeta,
+    engine: reply.engine,
+    createdAt: replyCreatedAt,
+  });
+  db.prepare('UPDATE conversations SET last_message_at = ?, unread_count = 0 WHERE id = ?').run(replyCreatedAt, conv.id);
+  return {
+    conversation: getConversationRow(conv.id)!,
+    userMessage: userMsg,
+    reply: replyMessage,
+    emotions,
+    usedMemories,
+    clock: clockAfter,
+    stage: computeStage(character, world, clockAfter, emotions),
+  };
+}
+
+/** messageId 와 그 이후의 모든 메시지를 삭제한다 (이전 턴 되돌리기). */
+export function undoFromMessage(conversationId: string, userId: string, messageId: string): UndoResponse {
+  ownedConversation(conversationId, userId);
+  const ids = orderedMessageIds(conversationId);
+  const idx = ids.indexOf(messageId);
+  if (idx < 0) throw Object.assign(new Error('메시지를 찾을 수 없습니다.'), { status: 404 });
+  const toDelete = ids.slice(idx);
+  for (const id of toDelete) db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  refreshConversationAfterTrim(conversationId);
+  return {
+    ok: true,
+    deletedCount: toDelete.length,
+    conversation: getConversationRow(conversationId)!,
+    messages: getMessages(conversationId),
+  };
+}
+
+/** 사용자 메시지를 편집한 것으로 되돌리고 그 자리에서 다시 전송한다. */
+export async function editFromMessage(
+  conversationId: string,
+  userId: string,
+  messageId: string,
+  input: SendMessageInput,
+): Promise<SendMessageResponse> {
+  ownedConversation(conversationId, userId);
+  const ids = orderedMessageIds(conversationId);
+  const idx = ids.indexOf(messageId);
+  if (idx < 0) throw Object.assign(new Error('메시지를 찾을 수 없습니다.'), { status: 404 });
+  const target = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as Record<string, unknown> | undefined;
+  if (!target || String(target.role) !== 'user') {
+    throw Object.assign(new Error('사용자 메시지만 편집할 수 있습니다.'), { status: 400 });
+  }
+  const toDelete = ids.slice(idx);
+  for (const id of toDelete) db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  refreshConversationAfterTrim(conversationId);
+  return sendMessage(conversationId, userId, input);
+}
+
+/** messageId 시점까지의 메시지를 복사해 새 대화 세션으로 분기한다. */
+export function branchFromMessage(conversationId: string, userId: string, messageId: string): BranchResponse {
+  const conv = ownedConversation(conversationId, userId);
+  const all = getMessages(conv.id);
+  const idx = all.findIndex((m) => m.id === messageId);
+  if (idx < 0) throw Object.assign(new Error('메시지를 찾을 수 없습니다.'), { status: 404 });
+  const slice = all.slice(0, idx + 1);
+  const character = characterRow(conv.characterId);
+  const newId = uid('conv');
+  const now = nowIso();
+  const title = `${(conv.title || character?.name || '대화').slice(0, 70)} (분기)`;
+  const lastUser = [...slice].reverse().find((m) => m.role === 'user');
+  db.prepare(
+    `INSERT INTO conversations(id, character_id, world_id, user_id, title, unread_count, last_message_at, last_user_at, last_proactive_at, created_at, mode, reply_length, formality_mode)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?)`,
+  ).run(
+    newId,
+    conv.characterId,
+    conv.worldId,
+    userId,
+    title,
+    now,
+    lastUser?.createdAt ?? now,
+    now,
+    conv.mode,
+    conv.replyLength,
+    conv.formalityMode,
+  );
+  for (const m of slice) {
+    insertMessageRow({
+      conversationId: newId,
+      role: m.role,
+      content: m.content,
+      actionText: m.actionText,
+      thought: m.thought,
+      choices: m.choices,
+      emotionDelta: m.emotionDelta as Record<string, number>,
+      memoriesUsed: m.memoriesUsed,
+      memoriesExtracted: m.memoriesExtracted,
+      voiceMeta: m.voiceMeta,
+      proactive: m.proactive,
+      engine: m.engine,
+      createdAt: m.createdAt,
+    });
+  }
+  return {
+    conversation: getConversationRow(newId)!,
+    sourceConversationId: conv.id,
+    messageCount: slice.length,
   };
 }
 

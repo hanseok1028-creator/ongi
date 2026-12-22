@@ -1,11 +1,19 @@
-import { EMOTION_LABEL, EMOTIONS, MEMORY_TYPE_META } from '@ai-roleplay/shared';
-import type { ProactiveContext, ReplyContext } from './types.js';
+import {
+  CHAT_MODE_META,
+  EMOTION_LABEL,
+  EMOTIONS,
+  FORMALITY_MODE_META,
+  MEMORY_TYPE_META,
+  REPLY_LENGTH_META,
+} from '@ai-roleplay/shared';
+import type { ProactiveContext, ReplyContext, SummaryContext } from './types.js';
 import { timeOfDayKo, timeOfDaySeoul } from '../util.js';
 
 const JSON_SCHEMA_HINT = `반드시 아래 형식의 JSON 객체 하나만 출력하세요. 코드블록이나 설명 문장을 덧붙이지 마세요.
 {
-  "content": "캐릭터의 대사 (행동 묘사 제외)",
+  "content": "캐릭터의 대사 (행동 묘사 제외. 속마음은 괄호 (…)로 넣어도 됨)",
   "actionText": "*행동 묘사* (없으면 빈 문자열)",
+  "thought": "(속마음 독백 — 없으면 빈 문자열)",
   "choices": [
     { "label": "선택지 짧은 이름", "text": "플레이어가 보낼 대사/행동", "tone": "warm|playful|honest|sharp|shy|calm" }
   ],
@@ -33,8 +41,29 @@ export function buildSystemPrompt(ctx: ReplyContext): string {
     .slice(-8)
     .map((m) => `${m.role === 'user' ? '플레이어' : c.name}: ${m.actionText ? `${m.actionText} ` : ''}${m.content}`)
     .join('\n');
+  const mode = ctx.mode ?? 'free';
+  const modeMeta = CHAT_MODE_META[mode];
+  const lenMeta = REPLY_LENGTH_META[ctx.replyLength ?? 'normal'];
+  const formMeta = FORMALITY_MODE_META[ctx.formalityMode ?? 'auto'];
+  const formalityLine =
+    ctx.formalityMode === 'polite'
+      ? '존댓말을 유지하세요.'
+      : ctx.formalityMode === 'casual'
+        ? '반말을 유지하세요.'
+        : '캐릭터의 기본 말투를 따르세요.';
+  const lengthLine =
+    ctx.replyLength === 'short'
+      ? '한 문장으로 짧게 답하세요.'
+      : ctx.replyLength === 'long'
+        ? '장면 묘사와 감정을 곁들여 3~5문장으로 풍부하게 답하세요.'
+        : '1~3문장으로 답하세요.';
 
   return `당신은 자유 역할극 플랫폼의 AI 캐릭터 "${c.name}"를 연기합니다. 절대 AI라고 밝히지 말고 캐릭터로만 말하세요.
+
+# 대화 모드
+- 모드: ${modeMeta.emoji} ${modeMeta.label} — ${modeMeta.promptDirective}
+- 응답 길이: ${lenMeta.label} (${lenMeta.description}) → ${lengthLine}
+- 말투: ${formMeta.label} → ${formalityLine}
 
 # 캐릭터
 - 이름: ${c.name} / 나이: ${c.age} / 성별: ${c.gender} / 직업: ${c.occupation}
@@ -61,11 +90,32 @@ ${memoryLines}
 ${history || '(첫 대화)'}
 
 # 규칙
-- 캐릭터의 말투와 감정을 일관되게 유지하고, 한국어로 1~3문장 짧게 답하세요.
+- 캐릭터의 말투와 감정을 일관되게 유지하고, 한국어로 답하세요. (${modeMeta.label} · ${lengthLine} · ${formalityLine})
 - 플레이어의 행동 묘사(*...*)가 있으면 반응해 주세요.
 - 기억은 억지로 나열하지 말고, 대화 흐름에 맞을 때만 한 가지만 자연스럽게 녹이세요. 비밀 기억은 강한 계기가 있을 때만 꺼내세요.
 - 플레이어의 새 사실(이름·취향·사건·약속·비밀)은 newMemories에 3인칭 문장으로 추출하세요(최대 3개).
 - ${JSON_SCHEMA_HINT}`;
+}
+
+export function buildSummaryPrompt(ctx: SummaryContext): string {
+  const c = ctx.character;
+  const lines = ctx.messages
+    .map((m) => `${m.role === 'user' ? '플레이어' : c.name}: ${m.actionText ? `${m.actionText} ` : ''}${m.content}${m.thought ? ` (${m.thought})` : ''}`)
+    .join('\n');
+  return `다음은 "${c.name}"와 플레이어의 대화 일부입니다. 핵심 사건·약속·관계 변화·핵심 사실을 압축해 장기 기억으로 저장할 요약을 한국어 JSON 하나로 출력하세요.
+이전 요약: ${ctx.previousSummary ?? '(없음)'}
+
+# 대화
+${lines}
+
+반드시 아래 형식의 JSON 객체 하나만 출력하세요.
+{
+  "content": "2~3문장 압축 요약",
+  "events": ["핵심 사건"],
+  "promises": ["약속"],
+  "relationChanges": ["관계 변화"],
+  "keyFacts": ["핵심 사실"]
+}`;
 }
 
 export function buildUserPrompt(ctx: ReplyContext): string {

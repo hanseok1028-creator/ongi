@@ -425,6 +425,8 @@ export interface Memory {
   /* 검색 시 붙는 점수 */
   score?: number;
   scoreBreakdown?: MemoryScoreBreakdown;
+  /* 검색 API 응답에서 snake_case 별칭도 함께 제공 (6단계) */
+  score_breakdown?: MemoryScoreBreakdown;
 }
 
 export interface MemoryScoreBreakdown {
@@ -433,6 +435,85 @@ export interface MemoryScoreBreakdown {
   recency: number;
   frequency: number;
   pinned: number;
+  /** 6단계 하이브리드 검색: BM25 어휘 가중치 기여분 */
+  bm25?: number;
+  /** 6단계 하이브리드 검색: 로컬 해시/n-gram 임베딩 코사인 유사도 기여분 */
+  embedding?: number;
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 5단계: 대화 모드 · 응답 스타일 · 검색 모드
+ * ──────────────────────────────────────────────────────────── */
+export const CHAT_MODES = ['free', 'story', 'roleplay'] as const;
+export type ChatMode = (typeof CHAT_MODES)[number];
+
+export interface ChatModeMeta {
+  key: ChatMode;
+  label: string;
+  emoji: string;
+  description: string;
+  /** 외부 LLM 시스템 프롬프트에 들어가는 모드 지시문 */
+  promptDirective: string;
+}
+
+export const CHAT_MODE_META: Record<ChatMode, ChatModeMeta> = {
+  free: {
+    key: 'free',
+    label: '자유 대화',
+    emoji: '💬',
+    description: '편하게 일상 대화를 나누는 기본 모드',
+    promptDirective: '자유 대화 모드: 편안한 일상 대화처럼 짧고 자연스럽게 주고받으세요.',
+  },
+  story: {
+    key: 'story',
+    label: '스토리 모드',
+    emoji: '📖',
+    description: '장면 묘사와 사건 전개로 이야기를 이끄는 서사 모드',
+    promptDirective:
+      '스토리 모드: 장면 묘사와 사건 전개를 풍부하게 넣어 이야기를 한 단계씩 진행하세요. 선택지는 다음 장면으로 나아가는 행동이 되게 구성하세요.',
+  },
+  roleplay: {
+    key: 'roleplay',
+    label: '자유 역할극',
+    emoji: '🎭',
+    description: '캐릭터에 완전히 몰입해 행동·대사·속마음을 자유롭게 연기',
+    promptDirective:
+      '자유 역할극 모드: 캐릭터에 완전히 몰입해 행동 묘사(*...*), 대사, 속마음(...)을 적극적으로 활용하고 절대 캐릭터를 벗어나지 마세요.',
+  },
+};
+
+export const REPLY_LENGTHS = ['short', 'normal', 'long'] as const;
+export type ReplyLength = (typeof REPLY_LENGTHS)[number];
+export const REPLY_LENGTH_META: Record<ReplyLength, { label: string; description: string; maxSentences: number }> = {
+  short: { label: '짧게', description: '한 문장 중심의 간결한 응답', maxSentences: 1 },
+  normal: { label: '보통', description: '1~3문장의 기본 응답', maxSentences: 3 },
+  long: { label: '길게', description: '묘사와 감정을 더한 풍부한 응답', maxSentences: 5 },
+};
+
+export const FORMALITY_MODES = ['auto', 'polite', 'casual'] as const;
+export type FormalityMode = (typeof FORMALITY_MODES)[number];
+export const FORMALITY_MODE_META: Record<FormalityMode, { label: string; description: string }> = {
+  auto: { label: '캐릭터에 맞춤', description: '캐릭터 말투 설정을 그대로 유지' },
+  polite: { label: '존댓말 유지', description: '존댓말로 말투를 고정' },
+  casual: { label: '반말 유지', description: '반말로 말투를 고정' },
+};
+
+export const RETRIEVAL_MODES = ['hybrid', 'keyword', 'embedding'] as const;
+export type RetrievalMode = (typeof RETRIEVAL_MODES)[number];
+export const RETRIEVAL_MODE_META: Record<RetrievalMode, { label: string; description: string }> = {
+  hybrid: { label: '하이브리드', description: '키워드 + BM25 + 로컬 임베딩 코사인 유사도' },
+  keyword: { label: '키워드', description: '기존 조사 제거 + 2-gram 겹침 방식' },
+  embedding: { label: '로컬 임베딩', description: '해시/n-gram 벡터 코사인 유사도 중심' },
+};
+
+/** 대화 중 캐릭터의 현재 표정 · 장소 · 기분 슬롯 */
+export interface StageState {
+  expressionName: string;
+  expressionLabel: string;
+  expressionEmoji: string;
+  location: string;
+  mood: string;
+  moodLabel: string;
 }
 
 export type EmotionState = Record<EmotionKey, number> & {
@@ -458,11 +539,21 @@ export interface Conversation {
   lastUserAt?: string;
   lastProactiveAt?: string | null;
   createdAt: string;
+  /* 5~6단계: 대화 모드 · 응답 스타일 · 핀/아카이브 · 요약 커버리지 */
+  mode: ChatMode;
+  replyLength: ReplyLength;
+  formalityMode: FormalityMode;
+  pinned: boolean;
+  archived: boolean;
+  summaryCoveredCount: number;
+  lastSummaryAt: string | null;
   character?: Pick<Character, 'id' | 'name' | 'imageUrl' | 'color' | 'tagline'>;
   world?: World;
   lastMessagePreview?: string;
   lastMessageRole?: 'user' | 'character' | 'system';
   hasProactive?: boolean;
+  messageCount?: number;
+  summaryCount?: number;
 }
 
 export interface MessageChoice {
@@ -499,6 +590,8 @@ export interface Message {
   role: 'user' | 'character' | 'system';
   content: string;
   actionText: string;
+  /** 5단계: (속마음) — 괄호로 감싼 독백 */
+  thought: string;
   choices: MessageChoice[];
   emotionDelta: Partial<Record<EmotionKey, number>>;
   memoriesUsed: MemoryHitBrief[];
@@ -507,6 +600,99 @@ export interface Message {
   proactive: boolean;
   engine: string;
   createdAt: string;
+}
+
+/* ────────────────────────────────────────────────────────────
+ * 6단계: 요약 · 충돌 해결 · 타임라인 · 내보내기
+ * ──────────────────────────────────────────────────────────── */
+export interface ConversationSummaryHighlights {
+  events: string[];
+  promises: string[];
+  relationChanges: string[];
+  keyFacts: string[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  userId: string;
+  conversationId: string;
+  characterId: string;
+  worldId: string;
+  characterName?: string;
+  content: string;
+  highlights: ConversationSummaryHighlights;
+  messageCount: number;
+  fromMessageCount: number;
+  createdMemoryIds: string[];
+  createdAt: string;
+}
+
+export type MemoryConflictStatus = 'open' | 'kept_old' | 'replaced' | 'merged';
+export type MemoryConflictAction = 'keep_old' | 'replace' | 'merge';
+
+export interface MemoryConflict {
+  id: string;
+  userId: string;
+  characterId: string;
+  characterName?: string;
+  oldMemoryId: string;
+  newMemoryId: string;
+  status: MemoryConflictStatus;
+  createdAt: string;
+  resolvedAt: string | null;
+  oldMemory?: Memory | null;
+  newMemory?: Memory | null;
+}
+
+export interface MemoryConflictListResponse {
+  conflicts: MemoryConflict[];
+  openCount: number;
+  resolvedCount: number;
+}
+
+export interface MemoryConflictResolveResponse {
+  ok: boolean;
+  conflict: MemoryConflict;
+  memory: Memory | null;
+}
+
+export interface MemoryTimelineItem {
+  id: string;
+  kind: 'memory' | 'summary';
+  type: MemoryType;
+  content: string;
+  importance: number;
+  pinned: boolean;
+  locked: boolean;
+  conflictFlag: boolean;
+  createdAt: string;
+  conversationId: string | null;
+  sourceMessageId: string | null;
+  characterId: string;
+  isSummary?: boolean;
+}
+
+export interface MemoryTimelineGroup {
+  /** KST 기준 YYYY-MM-DD */
+  date: string;
+  label: string;
+  items: MemoryTimelineItem[];
+}
+
+export interface MemoryTimelineResponse {
+  characterId: string;
+  characterName?: string;
+  total: number;
+  groups: MemoryTimelineGroup[];
+}
+
+export interface MemoryExportPayload {
+  format: 'zeta-memory-export';
+  version: 1;
+  exportedAt: string;
+  userId: string;
+  counts: Record<MemoryType, number> & { total: number };
+  memories: (Memory & { characterName?: string })[];
 }
 
 export interface StoryBranch {
@@ -588,6 +774,62 @@ export interface SendMessageResponse {
   conflicts: Memory[];
   clock: WorldClock;
   events: WorldEvent[];
+  /** 5단계: 응답 시점의 표정 · 장소 · 기분 슬롯 */
+  stage: StageState;
+  /** 6단계: 이번 턴에 자동 요약이 생성되었으면 포함 */
+  summary?: ConversationSummary | null;
+  summaryMemories?: Memory[];
+}
+
+export interface RegenerateResponse {
+  conversation: Conversation;
+  userMessage: Message;
+  reply: Message;
+  emotions: EmotionStateRow;
+  usedMemories: MemoryHitBrief[];
+  clock: WorldClock;
+  stage: StageState;
+}
+
+export interface ConversationUpdateRequest {
+  title?: string;
+  mode?: ChatMode;
+  replyLength?: ReplyLength;
+  formalityMode?: FormalityMode;
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+export interface ConversationCreateRequest {
+  characterId: string;
+  /** true 면 기존 대화를 재사용하지 않고 항상 새 세션을 만든다 */
+  fresh?: boolean;
+  mode?: ChatMode;
+  title?: string;
+}
+
+export interface UndoResponse {
+  ok: boolean;
+  deletedCount: number;
+  conversation: Conversation;
+  messages: Message[];
+}
+
+export interface EditMessageRequest {
+  content: string;
+  actionText?: string;
+}
+
+export interface BranchResponse {
+  conversation: Conversation;
+  sourceConversationId: string;
+  messageCount: number;
+}
+
+export interface SummarizeResponse {
+  summary: ConversationSummary;
+  createdMemories: Memory[];
+  auto?: boolean;
 }
 
 export interface MemoryListResponse {
@@ -597,10 +839,11 @@ export interface MemoryListResponse {
 
 export interface MemorySearchResponse {
   query: string;
+  retrieval_mode: RetrievalMode;
   hits: Memory[];
   pipeline: {
     candidateCount: number;
-    weights: MemoryScoreBreakdown | { keyword: number; importance: number; recency: number; frequency: number; pinned: number };
+    weights: Record<string, number>;
     steps: string[];
   };
 }
@@ -673,6 +916,10 @@ export interface ConversationDetailResponse {
   emotions: EmotionStateRow;
   clock: WorldClock;
   memories: Memory[];
+  /** 5단계: 현재 표정·장소 슬롯 */
+  stage: StageState;
+  /** 6단계: 이 대화의 저장된 요약 목록 */
+  summaries: ConversationSummary[];
 }
 
 export interface WorldDetailResponse {
@@ -792,6 +1039,31 @@ export const MEMORY_SEARCH_WEIGHTS = {
   frequency: 0.05,
   pinned: 0.05,
 } as const;
+
+/** 6단계 하이브리드 검색 가중치 (키워드 + BM25 + 로컬 임베딩) */
+export const MEMORY_HYBRID_WEIGHTS = {
+  keyword: 0.25,
+  bm25: 0.2,
+  embedding: 0.15,
+  importance: 0.2,
+  recency: 0.1,
+  frequency: 0.05,
+  pinned: 0.05,
+} as const;
+
+/** 6단계 로컬 임베딩 중심 검색 가중치 */
+export const MEMORY_EMBEDDING_WEIGHTS = {
+  embedding: 0.5,
+  bm25: 0.15,
+  keyword: 0.1,
+  importance: 0.13,
+  recency: 0.07,
+  frequency: 0.03,
+  pinned: 0.02,
+} as const;
+
+/** 자동 대화 요약 주기 (메시지 수 기준) */
+export const AUTO_SUMMARY_EVERY_MESSAGES = 12;
 
 export const APP_NAME = 'ZETA';
 export const APP_TAGLINE = 'AI 캐릭터 · 자유 역할극';

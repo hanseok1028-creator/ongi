@@ -7,11 +7,13 @@ import {
   EMOTIONS,
   MEMORY_SEARCH_WEIGHTS,
   MEMORY_TYPE_META,
+  RETRIEVAL_MODES,
   WORLD_PRESETS,
   type AuthMeResponse,
   type AuthStats,
   type BackupPayload,
   type BackupRestoreResponse,
+  type BranchResponse,
   type Character,
   type CharacterDetailResponse,
   type CharacterDraft,
@@ -29,11 +31,20 @@ import {
   type ImageUploadResponse,
   type Memory,
   type MemoryAccessScope,
+  type MemoryConflictAction,
+  type MemoryConflictListResponse,
+  type MemoryConflictResolveResponse,
+  type MemoryExportPayload,
   type MemoryListResponse,
   type MemorySearchResponse,
+  type MemoryTimelineResponse,
   type MemoryType,
   type Message,
+  type RegenerateResponse,
+  type RetrievalMode,
   type SendMessageResponse,
+  type SummarizeResponse,
+  type UndoResponse,
   type Story,
   type User,
   type World,
@@ -84,17 +95,30 @@ import {
   saveEmotionState,
 } from '../services/memoryStore.js';
 import {
+  branchFromMessage,
   characterAccessible,
   characterRow,
   createConversation,
+  deleteConversation,
+  editFromMessage,
   getConversationDetail,
   listConversations,
   markConversationRead,
+  regenerateReply,
   sendMessage,
+  undoFromMessage,
+  updateConversation,
   worldOf,
 } from '../services/chat.js';
+import { summarizeConversation } from '../services/summaryService.js';
+import {
+  buildMemoryExport,
+  buildTimeline,
+  listConflictsForUser,
+  resolveConflict,
+} from '../services/memoryReview.js';
 import { getAIMeta, getProvider } from '../ai/provider.js';
-import { searchMemories } from '../ai/memory.js';
+import { isRelevantHit, searchMemories, weightsForRetrievalMode } from '../ai/memory.js';
 import { dominantEmotion } from '../ai/emotion.js';
 import { extractKeywords } from '../ai/text.js';
 import { nowIso, randomToken, scryptHash, uid } from '../util.js';
@@ -960,8 +984,10 @@ api.get('/characters/:id/memories', (req, res) => {
   if (type && type !== 'all' && (MEMORY_TYPE_META as Record<string, unknown>)[type]) {
     list = list.filter((m) => m.type === type);
   }
+  const modeParam = String((req.query as { mode?: string }).mode ?? 'hybrid');
+  const mode: RetrievalMode = (RETRIEVAL_MODES as readonly string[]).includes(modeParam) ? (modeParam as RetrievalMode) : 'hybrid';
   if (q && q.trim()) {
-    list = searchMemories(list, q.trim(), { limit: 200 }).filter((m) => (m.scoreBreakdown?.keyword ?? 0) > 0.05);
+    list = searchMemories(list, q.trim(), { limit: 200, mode }).filter(isRelevantHit);
   }
   const payload: MemoryListResponse = { memories: list, counts: countsByType(all) };
   return res.json(payload);
@@ -972,20 +998,30 @@ api.get('/characters/:id/memories/search', (req, res) => {
   const ch = characterRow(String(req.params.id));
   if (!ch || !characterAccessible(userId, ch)) return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
   const q = String((req.query as { q?: string }).q ?? '').trim();
+  const modeParam = String((req.query as { mode?: string }).mode ?? 'hybrid');
+  const mode: RetrievalMode = (RETRIEVAL_MODES as readonly string[]).includes(modeParam) ? (modeParam as RetrievalMode) : 'hybrid';
   const all = listMemories(ch.id, userId);
-  const hits = searchMemories(all, q, { limit: 10 });
+  const hits = searchMemories(all, q, { limit: 10, mode }).map((m) => ({ ...m, score_breakdown: m.scoreBreakdown }));
+  const weights = weightsForRetrievalMode(mode);
   const payload: MemorySearchResponse = {
     query: q,
+    retrieval_mode: mode,
     hits,
     pipeline: {
       candidateCount: all.length,
-      weights: MEMORY_SEARCH_WEIGHTS,
+      weights,
       steps: [
         `1. 후보 기억 ${all.length}개 로드 (사용자 ${userId} · 캐릭터 ${ch.id} · 세계관 ${ch.worldId} 격리)`,
-        '2. 질의 토큰화 (조사 제거 단어 + 한글 2-gram) 후 키워드 겹침 점수 계산',
-        '3. 중요도(30%) + 최근성 14일 반감(15%) + 접근 빈도(5%) + 고정(5%) 가중 합산',
+        mode === 'keyword'
+          ? '2. [키워드 모드] 조사 제거 단어 + 한글 2-gram 겹침 점수 계산'
+          : `2. [${mode === 'embedding' ? '로컬 임베딩' : '하이브리드'} 모드] 조사 제거 단어 + 한글 2-gram + BM25(TF-IDF 포화) + 로컬 해시/n-gram 임베딩 코사인 유사도 계산`,
+        mode === 'keyword'
+          ? '3. 키워드 45% + 중요도 30% + 최근성 14일 반감 15% + 접근 빈도 5% + 고정 5% 가중 합산'
+          : mode === 'embedding'
+            ? '3. 임베딩 50% + BM25 15% + 키워드 10% + 중요도 13% + 최근성 7% + 빈도 3% + 고정 2% 가중 합산'
+            : '3. 키워드 25% + BM25 20% + 임베딩 15% + 중요도 20% + 최근성 10% + 빈도 5% + 고정 5% 가중 합산',
         '4. 비밀(secret) 기억은 키워드 겹침 0.35 미만이면 제외',
-        '5. 상위 K개 반환 + 점수 근거(breakdown) 첨부',
+        '5. 상위 K개 반환 + retrieval_mode · score_breakdown 첨부',
       ],
     },
   };
@@ -1027,6 +1063,58 @@ api.post('/characters/:id/memories', (req, res) => {
     accessScope: scope,
   });
   return res.status(201).json(created);
+});
+
+/* ── 6단계: 기억 타임라인 · 충돌 검토 · 내보내기 (반드시 /memories/:id 앞에 등록) ── */
+api.get('/memories/export', (req, res) => {
+  const userId = getUserId(req);
+  const payload: MemoryExportPayload = buildMemoryExport(userId);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="zeta-memories-${new Date().toISOString().slice(0, 10)}.json"`,
+  );
+  return res.json(payload);
+});
+
+api.get('/memories/timeline', (req, res) => {
+  const userId = getUserId(req);
+  const characterId = String((req.query as { characterId?: string }).characterId ?? '').trim();
+  if (!characterId) return res.status(400).json({ error: 'characterId가 필요합니다.' });
+  const ch = characterRow(characterId);
+  if (!ch || !characterAccessible(userId, ch)) return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
+  const payload: MemoryTimelineResponse = buildTimeline(ch.id, userId);
+  return res.json(payload);
+});
+
+api.get('/memories/conflicts', (req, res) => {
+  const userId = getUserId(req);
+  const { characterId, status } = req.query as { characterId?: string; status?: string };
+  if (characterId) {
+    const ch = characterRow(characterId);
+    if (!ch || !characterAccessible(userId, ch)) return res.status(404).json({ error: '캐릭터를 찾을 수 없습니다.' });
+  }
+  const st = status === 'all' || status === 'resolved' || status === 'open' ? status : 'all';
+  const payload: MemoryConflictListResponse = listConflictsForUser(userId, characterId, st);
+  return res.json(payload);
+});
+
+api.post('/memories/conflicts/:id/resolve', (req, res) => {
+  const userId = getUserId(req);
+  const action = String((req.body ?? {}).action ?? '');
+  if (!['keep_old', 'replace', 'merge'].includes(action)) {
+    return res.status(400).json({ error: 'action 은 keep_old | replace | merge 중 하나여야 합니다.' });
+  }
+  try {
+    const payload: MemoryConflictResolveResponse = resolveConflict(
+      String(req.params.id),
+      userId,
+      action as MemoryConflictAction,
+    );
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
 });
 
 function ownedMemory(req: Req, res: Res): Memory | null {
@@ -1108,16 +1196,161 @@ api.get('/conversations', wrap(async (req, res) => {
 }));
 
 api.post('/conversations', (req, res) => {
-  const characterId = String((req.body ?? {}).characterId ?? '');
+  const b = (req.body ?? {}) as { characterId?: string; fresh?: boolean; mode?: Conversation['mode']; title?: string };
+  const characterId = String(b.characterId ?? '');
   if (!characterId) return res.status(400).json({ error: 'characterId가 필요합니다.' });
   try {
-    const conv: Conversation = createConversation(getUserId(req), characterId);
+    const conv: Conversation = createConversation(getUserId(req), characterId, {
+      fresh: !!b.fresh,
+      mode: b.mode,
+      title: b.title,
+    });
     return res.status(201).json(conv);
   } catch (err) {
     const e = err as Error & { status?: number };
     return res.status(e.status ?? 400).json({ error: e.message });
   }
 });
+
+/* ── 5단계: 대화 세션 관리 (제목·모드·길이·말투·핀·아카이브·삭제) ── */
+api.patch('/conversations/:id', (req, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  try {
+    const updated = updateConversation(String(req.params.id), getUserId(req), {
+      title: b.title === undefined ? undefined : String(b.title),
+      mode: b.mode as Conversation['mode'] | undefined,
+      replyLength: b.replyLength as Conversation['replyLength'] | undefined,
+      formalityMode: b.formalityMode as Conversation['formalityMode'] | undefined,
+      pinned: b.pinned === undefined ? undefined : !!b.pinned,
+      archived: b.archived === undefined ? undefined : !!b.archived,
+    });
+    return res.json(updated);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.delete('/conversations/:id', (req, res) => {
+  try {
+    return res.json(deleteConversation(String(req.params.id), getUserId(req)));
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.post('/conversations/:id/regenerate', wrap(async (req, res) => {
+  const b = (req.body ?? {}) as { messageId?: string };
+  try {
+    const payload: RegenerateResponse = await regenerateReply(
+      String(req.params.id),
+      getUserId(req),
+      b.messageId ? String(b.messageId) : undefined,
+    );
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
+
+api.post('/conversations/:id/undo', (req, res) => {
+  const b = (req.body ?? {}) as { messageId?: string };
+  const messageId = String(b.messageId ?? '');
+  if (!messageId) return res.status(400).json({ error: 'messageId가 필요합니다.' });
+  try {
+    const payload: UndoResponse = undoFromMessage(String(req.params.id), getUserId(req), messageId);
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+api.post('/conversations/:id/messages/:messageId/edit', wrap(async (req, res) => {
+  const b = (req.body ?? {}) as { content?: string; actionText?: string };
+  try {
+    const payload: SendMessageResponse = await editFromMessage(
+      String(req.params.id),
+      getUserId(req),
+      String(req.params.messageId),
+      { content: String(b.content ?? ''), actionText: String(b.actionText ?? '') },
+    );
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
+
+api.post('/conversations/:id/messages/:messageId/branch', (req, res) => {
+  try {
+    const payload: BranchResponse = branchFromMessage(
+      String(req.params.id),
+      getUserId(req),
+      String(req.params.messageId),
+    );
+    return res.status(201).json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+});
+
+/* ── 6단계: 지금 요약하기 (수동 대화 요약) ── */
+api.post('/conversations/:id/summarize', wrap(async (req, res) => {
+  try {
+    const payload: SummarizeResponse = await summarizeConversation(String(req.params.id), getUserId(req));
+    return res.json(payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    return res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
+
+/* ── 5단계: SSE 청크 스트리밍 엔드포인트 (외부 LLM 어댑터 스트리밍 대비 + 로컬 타이핑 효과) ── */
+api.post('/conversations/:id/messages/stream', wrap(async (req, res) => {
+  const b = (req.body ?? {}) as { content?: string; actionText?: string };
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  const send = (event: string, data: unknown) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const payload: SendMessageResponse = await sendMessage(String(req.params.id), getUserId(req), {
+      content: String(b.content ?? ''),
+      actionText: String(b.actionText ?? ''),
+    });
+    send('accepted', { conversationId: payload.conversation.id, userMessage: payload.userMessage });
+    const chunks: { kind: 'action' | 'thought' | 'content'; text: string }[] = [];
+    const pushChunks = (kind: 'action' | 'thought' | 'content', text: string) => {
+      const chars = Array.from(text);
+      const size = kind === 'content' ? 3 : 4;
+      for (let i = 0; i < chars.length; i += size) {
+        chunks.push({ kind, text: chars.slice(i, i + size).join('') });
+      }
+    };
+    pushChunks('action', payload.reply.actionText);
+    pushChunks('thought', payload.reply.thought);
+    pushChunks('content', payload.reply.content);
+    /* 로컬 엔진은 계산이 즉시 끝나므로 청크를 조금씩 흘려 타이핑 효과를 낸다 */
+    for (const c of chunks) {
+      send('chunk', c);
+      await sleep(payload.reply.engine === 'local' ? 14 : 8);
+    }
+    send('done', payload);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    send('error', { error: e.message, status: e.status ?? 400 });
+  }
+  res.end();
+}));
 
 api.get('/conversations/:id', wrap(async (req, res) => {
   try {
@@ -1249,6 +1482,8 @@ const BACKUP_TABLES = [
   'character_schedules',
   'stories',
   'favorites',
+  'conversation_summaries',
+  'memory_conflicts',
 ] as const;
 
 api.get('/backup', (req, res) => {
@@ -1290,6 +1525,10 @@ api.get('/backup', (req, res) => {
     ? (db.prepare(`SELECT * FROM stories WHERE character_id IN (${inList(ownCharIds)})`).all(...ownCharIds) as Record<string, unknown>[])
     : [];
   data.favorites = db.prepare(`SELECT * FROM favorites WHERE user_id = ?`).all(userId) as Record<string, unknown>[];
+  data.conversation_summaries = db
+    .prepare(`SELECT * FROM conversation_summaries WHERE user_id = ?`)
+    .all(userId) as Record<string, unknown>[];
+  data.memory_conflicts = db.prepare(`SELECT * FROM memory_conflicts WHERE user_id = ?`).all(userId) as Record<string, unknown>[];
 
   const payload: BackupPayload = {
     format: 'ai-roleplay-backup',
@@ -1319,6 +1558,8 @@ api.post('/backup/restore', (req, res) => {
     transaction(() => {
       /* 1) 현재 사용자의 기존 데이터만 삭제 (다른 사용자 데이터는 보존) */
       db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)').run(userId);
+      db.prepare('DELETE FROM conversation_summaries WHERE user_id = ?').run(userId);
+      db.prepare('DELETE FROM memory_conflicts WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM conversations WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM memories WHERE user_id = ?').run(userId);
       db.prepare('DELETE FROM emotion_states WHERE user_id = ?').run(userId);
@@ -1335,6 +1576,8 @@ api.post('/backup/restore', (req, res) => {
         conversations: { user_id: userId },
         world_events: { user_id: userId },
         favorites: { user_id: userId },
+        conversation_summaries: { user_id: userId },
+        memory_conflicts: { user_id: userId },
       };
 
       for (const t of BACKUP_TABLES) {

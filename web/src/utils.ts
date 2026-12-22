@@ -55,6 +55,60 @@ export function relativeTime(iso: string, nowMs = Date.now()): string {
   return formatDateShort(iso);
 }
 
+/** 5단계 리치 렌더링: *행동 묘사* / "대사" / (속마음) 구간을 나눈다 */
+export interface RichSegment {
+  kind: 'action' | 'dialogue' | 'thought' | 'text';
+  text: string;
+}
+
+export function parseRichContent(content: string): RichSegment[] {
+  if (!content) return [];
+  const re = /(\*[^*\n]+\*|\([^()\n]{1,140}\)|（[^（）\n]{1,140}）|"[^"\n]{1,240}"|“[^”\n]{1,240}”)/g;
+  const out: RichSegment[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    if (m.index > last) {
+      const prev = content.slice(last, m.index);
+      if (prev) out.push({ kind: 'text', text: prev });
+    }
+    const raw = m[0];
+    if (raw.startsWith('*')) out.push({ kind: 'action', text: raw.slice(1, -1).trim() });
+    else if (raw.startsWith('"') || raw.startsWith('“')) out.push({ kind: 'dialogue', text: raw.slice(1, -1).trim() });
+    else out.push({ kind: 'thought', text: raw.slice(1, -1).trim() });
+    last = m.index + raw.length;
+  }
+  if (last < content.length) {
+    const tail = content.slice(last);
+    if (tail) out.push({ kind: 'text', text: tail });
+  }
+  return out;
+}
+
+export interface EmotionDeltaItem {
+  key: EmotionKey;
+  label: string;
+  emoji: string;
+  color: string;
+  value: number;
+}
+
+export function emotionDeltaItems(
+  delta: Partial<Record<EmotionKey, number>> | null | undefined,
+  limit = 3,
+): EmotionDeltaItem[] {
+  if (!delta) return [];
+  const items: EmotionDeltaItem[] = [];
+  for (const k of EMOTIONS) {
+    const v = delta[k];
+    if (typeof v === 'number' && v !== 0) {
+      const meta = EMOTION_META[k];
+      items.push({ key: k, label: meta.label, emoji: meta.emoji, color: meta.color, value: v });
+    }
+  }
+  return items.sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, limit);
+}
+
 /** '*행동 묘사* 대사' 형태를 분리한다 */
 export function splitAction(text: string): { actionText: string; content: string } {
   const trimmed = text.trim();

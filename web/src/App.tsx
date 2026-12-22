@@ -19,7 +19,7 @@ type TabKey = 'home' | 'chats' | 'memories' | 'create' | 'more';
 type Screen =
   | { kind: 'home' }
   | { kind: 'chats' }
-  | { kind: 'chat'; conversationId: string }
+  | { kind: 'chat'; conversationId: string; focusMessageId?: string }
   | { kind: 'detail'; characterId: string }
   | { kind: 'memories'; characterId?: string }
   | { kind: 'create' }
@@ -241,8 +241,15 @@ export default function App() {
     [navigate, screen.kind],
   );
   const openChat = useCallback(
-    (conversationId: string) => navigate({ kind: 'chat', conversationId }),
+    (conversationId: string, focusMessageId?: string) => navigate({ kind: 'chat', conversationId, focusMessageId }),
     [navigate],
+  );
+  const switchConversation = useCallback(
+    (conversationId: string) => {
+      setStack((prev) => [...prev, screen]);
+      setScreen({ kind: 'chat', conversationId });
+    },
+    [screen],
   );
   const openEdit = useCallback(
     (characterId: string) => {
@@ -289,11 +296,13 @@ export default function App() {
       case 'chat':
         return (
           <ChatView
-            key={screen.conversationId}
+            key={`${screen.conversationId}-${screen.focusMessageId ?? ''}`}
             conversationId={screen.conversationId}
+            focusMessageId={screen.focusMessageId}
             aiMeta={aiMeta}
             onBack={goBack}
             onOpenMemory={(characterId) => navigate({ kind: 'memories', characterId })}
+            onSwitchConversation={switchConversation}
           />
         );
       case 'detail':
@@ -308,7 +317,14 @@ export default function App() {
           />
         );
       case 'memories':
-        return <MemoryView initialCharacterId={screen.characterId} onBack={goBack} onOpenCharacter={openCharacter} />;
+        return (
+          <MemoryView
+            initialCharacterId={screen.characterId}
+            onBack={goBack}
+            onOpenCharacter={openCharacter}
+            onOpenChat={(conversationId, messageId) => openChat(conversationId, messageId)}
+          />
+        );
       case 'create':
         return (
           <CreateView

@@ -1,6 +1,6 @@
 # ZETA — AI 캐릭터 대화 · 자유 역할극 플랫폼
 
-> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)**
+> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)**
 > 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite)
 
 ![홈 다크모드](screenshots/01-home-dark.png)
@@ -22,15 +22,19 @@ npm run typecheck      # shared · server · web 타입체크
 npm run db:reset       # SQLite 삭제 → 다음 시작 시 시드 재생성
 python3 scripts/verify.py            # 1~2단계 회귀 브라우저 검증 + 스크린샷
 python3 scripts/verify_stage34.py    # 3~4단계 브라우저 검증 (인증·스튜디오·공유·로그아웃/재로그인)
+python3 scripts/verify_stage56.py    # 5~6단계 브라우저 검증 (모드·감정 뱃지·재응답·요약·타임라인·충돌 해결)
 # 백엔드 API 격리 테스트 (테스트용 서버를 따로 띄워 실행)
 #   PORT=8791 DB_PATH=/tmp/zeta.db node --experimental-sqlite server/dist/index.js &
 #   node --experimental-sqlite scripts/test_stage34.mjs http://127.0.0.1:8791 /tmp/zeta.db
+#   node --experimental-sqlite scripts/test_stage56.mjs http://127.0.0.1:8791 /tmp/zeta.db
 ```
 
 첫 실행 시 SQLite(`server/data/roleplay.db`)에 자동 시드된다: 세계관 10종, 샘플 캐릭터 6명(학원물 2 · 판타지 2 · 로맨스 1 · SF 1), 7종 기억 42개, 18종 감정, 캐릭터 간 관계, 일정, 스토리 아크, 대화 2개(미접속 선제 연락 배지 포함).
 
 ## 이번 범위에서 실제로 되는 것
 
+- **5단계 · AI 대화 시스템 고도화**: 대화 모드 전환(`자유 대화 / 스토리 모드 / 자유 역할극` — 모드별 시스템 프롬프트·로컬 응답 풀·모드별 선택지·외부 LLM 지시문), 리치 렌더링(`*행동 묘사*` · `"대사"` · `(속마음)`)과 입력 칩 버튼, 응답 다시 생성(재응답) · 이전 턴 되돌리기 · 사용자 메시지 편집 후 재전송 · 새 세션 분기, 대화 새 세션 시작/제목 변경/삭제/고정/보관함, 응답 길이(짧게·보통·길게)와 말투 유지(캐릭터에 맞춤·존댓말·반말) 토글, 턴마다 실제 감정 변화 뱃지(`호감 +15 · 기쁨 +11 · 설렘 +8`)와 현재 표정·장소·기분 슬롯, SSE 청크 스트리밍 엔드포인트(`POST /api/conversations/:id/messages/stream`) + 타이핑 효과 토글.
+- **6단계 · 장기 기억 시스템 고도화**: 12메시지마다 자동 또는 `지금 요약하기` 버튼으로 핵심 사건·약속·관계 변화·핵심 사실을 압축해 장기/사건/관계/인물 기억으로 저장(로컬 규칙 요약기 + 외부 LLM 요약 확장 지점), 하이브리드 기억 검색(기존 키워드 + BM25 + 로컬 해시/n-gram 임베딩 코사인 유사도, `retrieval_mode`·`score_breakdown` 반환·모드 전환 UI), 기억 충돌 검토 탭(기존 유지 / 새 기억으로 교체 / 둘 다 유지·병합 실제 DB 처리), 날짜별 기억 타임라인 탭(단기·장기·인물·사건·관계·세계관·비밀 + 대화 요약, 원본 대화 메시지로 점프), 단기→장기 자동 승격 규칙 개선(중요도·접근 횟수·잠금 보호), 내 기억만 JSON 내보내기.
 - **3단계 · 회원가입/로그인 + 사용자별 데이터 격리**: 헤더 계정 버튼 · 로그인/회원가입 모달(게스트로 바로 시작 유지) · `더보기` 내 계정 카드(닉네임/비밀번호 변경, 로그아웃, 계정 전환) · localStorage 토큰 자동 유지 및 새로고침 세션 복원 · 만료/무효 토큰 401 `SESSION_EXPIRED` 처리. 대화·메시지·기억·18종 감정·즐겨찾기(`favorites` 테이블)·비공개 캐릭터·커스텀 세계관·이벤트·백업/복원이 모두 `user_id`/`owner_id` 로 격리되며, 공용 시드 캐릭터·기본 세계관은 모든 사용자가 탐색·대화할 수 있습니다. 게스트의 공개 캐릭터 등록/백업 복원은 로그인 모달로 안내합니다.
 - **4단계 · 캐릭터 스튜디오**: 14필드 + 한 줄 설명 AI 초안 · 이미지 업로드(브라우저에서 최대 1024px WebP/JPEG 변환 → 서버 `uploads/` 저장, 매직바이트·2.5MB 제한) / URL / 프리셋 · 표정·복장·헤어·배경·자세·계절별 의상 슬롯과 일관성 프롬프트 · 음성 프리셋/기기 Web Speech 음성 선택/속도 0.7x~1.4x 슬라이더/감정별 음성 변화 on·off/미리듣기 · 공개·비공개 설정과 공유 링크·8자 코드 복사 · 내 캐릭터 목록(수정·복제·삭제·공유) · 필수값/길이 검증
 - **홈(탐색)**: 검색 · 세계관 필터 칩(10종) · 추천 히어로(실제 AI 생성 포트레이트 6장 WebP) · 정렬(추천/인기/최신) · 즐겨찾기(사용자별) · 세계관 독립 배지
@@ -45,8 +49,8 @@ python3 scripts/verify_stage34.py    # 3~4단계 브라우저 검증 (인증·�
 
 | 모드 | 조건 | 동작 |
 |---|---|---|
-| **로컬 메모리 엔진 (기본)** | 외부 키 없음 | 규칙 기반·결정적 시뮬레이션. 대화·기억 자동 추출·가중 검색·감정 누적·선택지·캐릭터 초안·선제 연락이 **즉시 end-to-end** 동작. UI에 항상 "로컬 메모리 엔진"으로 표시. |
-| **외부 LLM (선택)** | `.env` 의 `AI_API_KEY` | OpenAI / Anthropic / Gemini 어댑터가 동일한 `LLMProvider` 인터페이스로 응답 생성. 실패 시 로컬 엔진으로 자동 폴백. |
+| **로컬 메모리 엔진 (기본)** | 외부 키 없음 | 규칙 기반·결정적 시뮬레이션. 대화(모드·길이·말투별)·기억 자동 추출·하이브리드 검색(BM25+로컬 임베딩)·감정 누적·선택지·캐릭터 초안·선제 연락·대화 요약·SSE 청크 타이핑이 **즉시 end-to-end** 동작. UI에 항상 "로컬 메모리 엔진"으로 표시. |
+| **외부 LLM (선택)** | `.env` 의 `AI_API_KEY` | OpenAI / Anthropic / Gemini 어댑터가 동일한 `LLMProvider` 인터페이스로 응답 생성·대화 요약. 모드/길이/말투 지시문과 `thought`(속마음) 필드가 시스템 프롬프트·JSON 스키마에 반영. 실패 시 로컬 엔진으로 자동 폴백. |
 
 ```dotenv
 # .env (서버 전용 · 절대 커밋/프론트 노출 금지 — .env.example 참고)
@@ -56,7 +60,8 @@ AI_MODEL=gpt-4.1-mini
 ```
 
 - API 키는 서버(`server/src/config.ts`)만 읽으며 `/api/meta`는 엔진 이름·모델명·안내문만 노출한다.
-- 외부 LLM 경로는 키가 없는 환경이라 실제 호출 검증은 하지 못했다(구현·타입체크·폴백 경로만 검증).
+- 외부 LLM 경로는 키가 없는 환경이라 실제 호출 검증은 하지 못했다(구현·타입체크·폴백 경로만 검증). SSE 스트리밍은 청크 엔드포인트와 로컬 타이핑 효과까지 검증했고, 외부 LLM 토큰 단위 스트리밍 어댑터(`generateReplyStream`)는 확장 지점으로 남아 있다.
+- 임베딩은 외부 임베딩 API 없이 **로컬 해시/n-gram 코사인 유사도**로 동작한다. 어순·띄어쓰기·부분 일치 회상은 개선되지만, 진짜 동의어 의미 검색은 외부 임베딩 API(`server/src/ai/retrieval.ts` 의 `embedText()` 교체)가 필요하다.
 - 이미지: 샘플 6장은 생성해 넣었고, 사용자 캐릭터는 **프로필 이미지 업로드(서버 `uploads/` 저장)** / URL / 프리셋 / 그라디언트 아바타를 지원한다. 표정·복장·계절별 변형 이미지를 만드는 외부 이미지 생성 API(`ImageProvider`)는 아직 미연결이며, 슬롯 메타와 일관성 프롬프트만 저장·표시한다.
 - 음성: 외부 TTS 대신 **기기(브라우저) 웹 음성 합성**으로 실제 재생 가능(프리셋·기기 음성 선택·속도 0.7~1.4x·감정별 변화 적용). `messages.voice_meta` 메타 저장. ElevenLabs 등 외부 TTS(`VoiceProvider`)는 미연결.
 
@@ -70,11 +75,12 @@ AI_MODEL=gpt-4.1-mini
 | ![대화](screenshots/03-chat-memory.png) 대화 · 기억 추출/검색 | ![기억](screenshots/04-memory-manager.png) 기억 관리 (7종) |
 | ![PC](screenshots/05-pc-home.png) PC 1280×800 반응형 | ![검색](screenshots/04b-memory-search.png) 기억 검색 파이프라인 |
 | ![인증](screenshots/06-auth-modal.png) 로그인/회원가입 모달 (3단계) | ![스튜디오](screenshots/07-character-studio.png) 캐릭터 스튜디오 (4단계) |
-| ![계정](screenshots/08-account-profile.png) 로그인된 내 계정 · 데이터 분리 상태 | |
+| ![계정](screenshots/08-account-profile.png) 로그인된 내 계정 · 데이터 분리 상태 | ![모드·감정](screenshots/09-chat-modes-emotion.png) 대화 모드 · 감정 델타 뱃지 · 역할극 리치 버블 (5단계) |
+| ![타임라인](screenshots/10-memory-timeline.png) 기억 타임라인 뷰 (6단계) | ![충돌](screenshots/11-memory-conflicts.png) 기억 충돌 검토·해결 (6단계) |
 
 추가: `03b-memory-extracted-drawer.png`, `03c-memory-used-drawer.png`, `02b-character-emotions.png`.
 
-검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0.
+검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0.
 
 ## 디렉터리
 
@@ -83,7 +89,7 @@ shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · �
 server/   Express 5 + TypeScript + node:sqlite (routes · services · ai · seed · db · uploads/)
 web/      React 19 + TypeScript + Vite (views · components/AuthModal · auth.tsx · styles.css · public/characters)
 docs/     ARCHITECTURE.md
-scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · test_stage34.mjs
+scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · test_stage34.mjs · test_stage56.mjs
 screenshots/
 ```
 
