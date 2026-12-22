@@ -1682,17 +1682,52 @@ a {
 .chat-header {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 12px 10px 12px 12px;
   background: rgba(9, 9, 15, 0.86);
   backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border);
   z-index: 10;
   flex-shrink: 0;
 }
+.chat-header .btn-icon {
+  width: 36px;
+  height: 36px;
+}
 .chat-header .chat-title {
   flex: 1;
   min-width: 0;
+}
+.chat-toolbar-toggle {
+  width: 36px;
+  height: 36px;
+  color: var(--text-2);
+  background: rgba(139, 92, 246, 0.1);
+  border-color: rgba(167, 139, 250, 0.35);
+}
+.chat-toolbar-toggle:hover {
+  color: #fff;
+  border-color: rgba(167, 139, 250, 0.6);
+  background: rgba(139, 92, 246, 0.24);
+}
+.chat-toolbar-toggle.open {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(139, 92, 246, 0.16);
+}
+.chat-toolbar-toggle .toolbar-caret {
+  display: block;
+  font-size: 19px;
+  line-height: 1;
+  font-weight: 800;
+  transform: translateY(-1px);
+}
+/* 채팅 상단 툴바 묶음(스토리 진행률·모드·설정·표정) — 기본 접힘 */
+.chat-toolbar {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
 }
 .chat-header .chat-name {
   font-size: 15.5px;
@@ -1701,6 +1736,11 @@ a {
   align-items: center;
   gap: 6px;
   letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.chat-header .chat-name .conv-world {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .chat-header .chat-sub {
   font-size: 11px;

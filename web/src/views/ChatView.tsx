@@ -9,7 +9,6 @@ import type {
   Memory,
   MemoryHitBrief,
   Message,
-  MessageChoice,
   RelationUpdateNotice,
   ReplyLength,
   SecretRevealNotice,
@@ -79,6 +78,16 @@ interface StreamState {
 }
 
 const TYPING_KEY = 'ongi_typing_effect';
+/* 채팅 상단 툴바(모드·설정·표정·스토리 진행률) 접기 상태 — 기본은 접힘 */
+const TOOLBAR_KEY = 'ongi_chat_toolbar_open';
+
+function readToolbarOpenPref(): boolean {
+  try {
+    return window.localStorage.getItem(TOOLBAR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 /* 리브랜딩 이전(ZETA) 설정 호환용 키 — 읽으면 새 키로 이전하고 지운다. */
 const LEGACY_TYPING_KEY = 'zeta_typing_effect';
 
@@ -143,6 +152,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const [toast, setToast] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [typingEffect, setTypingEffect] = useState<boolean>(readTypingPref);
+  const [toolbarOpen, setToolbarOpen] = useState<boolean>(readToolbarOpenPref);
   const [streaming, setStreaming] = useState<StreamState | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [summarySheet, setSummarySheet] = useState<ConversationSummary | null>(null);
@@ -558,6 +568,18 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
     }
   }, [conversationId, storyBusy, flash]);
 
+  const toggleToolbar = () => {
+    setToolbarOpen((v) => {
+      const next = !v;
+      try {
+        window.localStorage.setItem(TOOLBAR_KEY, next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
   const toggleTyping = () => {
     setTypingEffect((v) => {
       const next = !v;
@@ -577,18 +599,12 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
   const stage: StageState | undefined = detail?.stage;
   const story: StoryStateView | null | undefined = detail?.story;
 
-  const lastMessage = messages[messages.length - 1];
   const lastCharacterId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'character') return messages[i].id;
     }
     return null;
   }, [messages]);
-
-  const choices: MessageChoice[] = useMemo(() => {
-    if (sending || editingMessageId || !lastMessage || lastMessage.role !== 'character') return [];
-    return lastMessage.choices ?? [];
-  }, [lastMessage, sending, editingMessageId]);
 
   const playVoice = (m: Message) => {
     if (!character) return;
@@ -664,24 +680,6 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
     } else {
       textareaRef.current?.focus();
     }
-  };
-
-  /* 5단계: 입력 칩 — *행동 묘사* / "대사" / (속마음) */
-  const insertChip = (kind: 'action' | 'dialogue' | 'thought') => {
-    const template = kind === 'action' ? '*행동 묘사* ' : kind === 'dialogue' ? '"대사" ' : '(속마음) ';
-    const cur = input;
-    const addSpace = cur && !cur.endsWith(' ') ? ' ' : '';
-    setInput(`${cur}${addSpace}${template}`);
-    textareaRef.current?.focus();
-    window.setTimeout(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      if (!cur) {
-        if (kind === 'action') el.setSelectionRange(1, 5);
-        else if (kind === 'dialogue') el.setSelectionRange(1, 3);
-        else el.setSelectionRange(1, 4);
-      }
-    }, 0);
   };
 
   if (loading) {
@@ -806,8 +804,23 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
           >
             <IconMemory size={18} />
           </button>
+          <button
+            className={cx('btn-icon chat-toolbar-toggle', toolbarOpen && 'open')}
+            onClick={toggleToolbar}
+            aria-label={toolbarOpen ? '상단 바 접기' : '상단 바 펼치기'}
+            aria-expanded={toolbarOpen}
+            data-testid="chat-toolbar-toggle"
+            title={toolbarOpen ? '상단 바 접기' : '상단 바 펼치기'}
+          >
+            <span className="toolbar-caret" aria-hidden="true">
+              {toolbarOpen ? '^' : '⌄'}
+            </span>
+          </button>
         </header>
 
+        {/* 상단 툴바(스토리 진행률·모드·설정·표정/장소) — ^/⌄ 버튼으로 접고 펼친다. 기본 접힘 */}
+        {toolbarOpen && (
+          <div className="chat-toolbar" data-testid="chat-toolbar">
         {/* 9단계: 스토리 모드 상단 — 현재 챕터·진행률 바·목표 힌트·분기 선택지·엔딩 기록 */}
         {conv.mode === 'story' && story && (
           <div className="story-panel" data-testid="story-panel">
@@ -990,6 +1003,8 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
               <span className="stage-label">기분</span>
               {stage.moodLabel}
             </span>
+          </div>
+        )}
           </div>
         )}
 
@@ -1284,33 +1299,6 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
               </button>
             </div>
           )}
-          {choices.length > 0 && (
-            <div className="choices-row no-scrollbar" data-testid="choices-row">
-              {choices.map((c) => (
-                <button
-                  key={c.id}
-                  className="choice-chip"
-                  onClick={() => void send(c.text)}
-                  disabled={sending}
-                  data-testid={`choice-${c.id}`}
-                >
-                  <span className="emoji">{c.emoji ?? '💬'}</span>
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="composer-chips no-scrollbar">
-            <button className="input-chip" onClick={() => insertChip('action')} data-testid="chip-action" title="*행동 묘사*">
-              ✨ 행동 묘사
-            </button>
-            <button className="input-chip" onClick={() => insertChip('dialogue')} data-testid="chip-dialogue" title='"대사"'>
-              💬 대사
-            </button>
-            <button className="input-chip" onClick={() => insertChip('thought')} data-testid="chip-thought" title="(속마음)">
-              💭 속마음
-            </button>
-          </div>
           <div className="composer">
             <button className="action-toggle" onClick={insertActionTemplate} aria-label="행동 묘사 넣기" title="행동 묘사 (*...*)" data-testid="action-toggle">
               <IconMask size={18} />
