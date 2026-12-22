@@ -5,7 +5,7 @@ import {
   type MemoryType,
   type WorldClockMode,
 } from '@ai-roleplay/shared';
-import { db, transaction, countRows } from './db.js';
+import { db, transaction, countRows, makeShareCode } from './db.js';
 import { LOCAL_USER_ID } from './config.js';
 import { hoursAgoIso, daysAgoIso, nowIso, scryptHash, uid } from './util.js';
 import { extractKeywords } from './ai/text.js';
@@ -452,8 +452,8 @@ export function seedAll(): void {
     /* 1. 기본 로컬 사용자 (3단계 로그인 대비: scrypt 해시 + 세션 구조) */
     const salt = 'zeta-local-salt';
     db.prepare(
-      `INSERT OR IGNORE INTO users(id, username, display_name, password_hash, password_salt, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO users(id, username, display_name, password_hash, password_salt, is_guest, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`,
     ).run(LOCAL_USER_ID, 'hanseok', '한석', scryptHash('local-demo', salt), salt, nowIsoStr);
 
     /* 2. 세계관 10종 */
@@ -477,14 +477,15 @@ export function seedAll(): void {
       const worldId = worldIdBySlug[c.worldSlug];
       db.prepare(
         `INSERT INTO characters(
-          id, world_id, owner_id, name, age, gender, appearance, personality, speech_style, voice,
+          id, world_id, owner_id, share_code, name, age, gender, appearance, personality, speech_style, voice,
           occupation, family, background, hobbies, likes_dislikes, world_setting, player_relation,
-          tagline, tags, greeting, color, image_url, expressions, outfits, voice_settings,
+          tagline, tags, greeting, color, image_url, expressions, outfits, appearance_meta, voice_settings,
           popularity, recommend_score, is_public, is_favorite, created_at, updated_at
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
       ).run(
         c.id,
         worldId,
+        makeShareCode(),
         c.name,
         c.age,
         c.gender,
@@ -506,32 +507,45 @@ export function seedAll(): void {
         c.imageUrl,
         JSON.stringify(c.expressions),
         JSON.stringify(c.outfits),
-        JSON.stringify(c.voiceSettings),
+        JSON.stringify({
+          hair: (c.appearance.split(',')[0] ?? '').trim().slice(0, 40),
+          background: c.worldSetting.split('—')[0].trim().slice(0, 60),
+          pose: '자연스럽게 서 있기',
+          seasonalOutfits: {
+            spring: c.outfits[0]?.description ?? '',
+            summer: c.outfits[1]?.description ?? '',
+            autumn: c.outfits[0]?.description ?? '',
+            winter: '따뜻한 겨울 코트',
+          },
+          imagePrompt: `${c.name}, ${c.gender}, ${c.age}세, ${c.appearance}`,
+        }),
+        JSON.stringify({ ...c.voiceSettings, rate: 1, emotionVoice: true }),
         c.popularity,
         c.recommendScore,
         daysAgoIso(30, now),
         nowIsoStr,
       );
 
-      /* 감정 18종: baseline + 초기값 */
+      /* 감정 18종: baseline + 초기값 (로컬 게스트 소유) */
       const cols = Object.keys(EMOTION_META);
       const vals = cols.map((k) => Math.round(c.baseline[k] ?? 0));
       db.prepare(
-        `INSERT INTO emotion_states(character_id, ${cols.join(', ')}, baseline, last_trigger, updated_at)
-         VALUES (?, ${cols.map(() => '?').join(', ')}, ?, NULL, ?)`,
-      ).run(c.id, ...vals, JSON.stringify(c.baseline), nowIsoStr);
+        `INSERT INTO emotion_states(user_id, character_id, ${cols.join(', ')}, baseline, last_trigger, updated_at)
+         VALUES (?, ?, ${cols.map(() => '?').join(', ')}, ?, NULL, ?)`,
+      ).run(LOCAL_USER_ID, c.id, ...vals, JSON.stringify(c.baseline), nowIsoStr);
 
-      /* 기억 */
+      /* 기억 (로컬 게스트 소유) */
       for (const m of c.memories) {
         const createdAt = daysAgoIso(m.daysAgo ?? 3, now);
         const keywords = [...new Set([...(m.keywords ?? []), ...extractKeywords(m.content, 5)])].slice(0, 10);
         db.prepare(
           `INSERT INTO memories(
-            id, character_id, world_id, conversation_id, type, content, keywords, importance, pinned, locked,
+            id, user_id, character_id, world_id, conversation_id, type, content, keywords, importance, pinned, locked,
             access_scope, conflict_flag, source_message_id, created_at, updated_at, last_accessed_at, access_count
-          ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, ?)`,
+          ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL, ?)`,
         ).run(
           uid('mem'),
+          LOCAL_USER_ID,
           c.id,
           worldId,
           m.type,

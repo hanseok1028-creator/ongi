@@ -77,7 +77,8 @@ chat.ts sendMessage()
 
 | 테이블 | 목적 | 핵심 컬럼 |
 |---|---|---|
-| `users` | 회원가입/로그인(3단계) 대비 | `id, username UNIQUE, display_name, password_hash(scrypt), password_salt, created_at` |
+| `users` | 회원가입/로그인 (3단계 구현) | `id, username UNIQUE, display_name, password_hash(scrypt), password_salt, is_guest, created_at` |
+| `favorites` | 사용자별 즐겨찾기 (3단계 구현) | `user_id + character_id PK, created_at` — 기존 전역 `is_favorite` 대체 |
 | `sessions` | 세션 토큰 인증 | `token PK, user_id FK, expires_at` |
 | `worlds` | 세계관 10종 + 사용자 제작 | `id, slug UNIQUE, name, emoji, accent, tagline, description, is_builtin, created_by` |
 | `characters` | 캐릭터 (직접 제작 14필드 + 메타) | 아래 2.2 참고 |
@@ -85,6 +86,10 @@ chat.ts sendMessage()
 | `emotion_states` | **18종 감정** (캐릭터당 1행) | 18개 감정 컬럼(0~100 정수) + `baseline(JSON), last_trigger, updated_at` |
 | `character_relations` | 캐릭터↔캐릭터 **독립 관계** | `from_character_id, to_character_id, relation_type, summary, intimacy, trust, conflict, recent_event` |
 | `conversations` | 대화방 (사용자·캐릭터당 재사용) | `character_id, world_id, user_id, title, unread_count, last_message_at, last_user_at, last_proactive_at` |
+| `chat/sessions` | 세션 토큰 | `sessions: token PK, user_id, created_at, expires_at(30일)` · 만료·무효 토큰은 401 `SESSION_EXPIRED` |
+| `memories` | 사용자별 기억 | `user_id(3단계 격리), character_id, world_id …` — 같은 캐릭터라도 계정별 기억 분리 |
+| `emotion_states` | 감정 18종 | PK `(user_id, character_id)` — 계정별 감정 누적 분리 |
+| `characters` | 제작·관리 고도화 (4단계) | `share_code UNIQUE(8자), appearance_meta(JSON: hair/background/pose/seasonalOutfits/imagePrompt)` 추가 · `owner_id` 소유자만 수정/삭제 · `is_public=0` 비공개 |
 | `messages` | 대화 기록 영구 저장 | `role(user/character/system), content, action_text(*행동*), choices(JSON), emotion_delta, memories_used(JSON), memories_extracted(JSON), voice_meta(JSON), proactive, engine, created_at` |
 | `world_events` | 오프라인 사건 로그 · 선제 연락 · 새 기억 | `type(proactive_message/offline_event/world_event/schedule/story), title, description, occurred_at, acknowledged, conversation_id` |
 | `world_clock` | 혼합형 시간 (세계당 1행) | `mode(realtime/fast/paused), time_scale, current_time, last_tick_at` |
@@ -379,8 +384,8 @@ python3 scripts/verify.py      # LD_LIBRARY_PATH 필요 시 환경에 맞게 지
 
 | 단계 | 내용 | 현재 기반 위에서 할 일 |
 |---|---|---|
-| 3 | 회원가입/로그인 UI · 내 계정 | `users`/`sessions` API 완성됨 → 로그인 화면, 토큰 저장, `getUserId()` 모든 라우트 적용 |
-| 4 | 캐릭터 제작 고도화 | 표정/복장 이미지 변형 생성(`ImageProvider`), 프리셋 공유, 신고/공개 범위 |
+| 3 | 회원가입/로그인 UI · 내 계정 | ✅ 구현: `/auth/register·login·me·logout·password`, 로그인/회원가입 모달, localStorage 토큰·만료 처리, 전 데이터 `user_id`/`owner_id` 격리 |
+| 4 | 캐릭터 제작 고도화 | ✅ 구현: 이미지 업로드(`uploads/` 검증 저장), 표정·복장·헤어·배경·자세·계절 의상 슬롯, 음성 프리셋·속도·감정 변화·미리듣기, 공개/비공개·공유 코드, 복제. 외부 이미지 생성 API(`ImageProvider`)는 미연결(프롬프트·슬롯 메타까지) |
 | 5 | 기억 시스템 고도화 | 임베딩 하이브리드 검색, 자동 요약(대화 N턴 → long_term), 기억 시각화 타임라인, 중요도 자동 감쇠 |
 | 6 | 감정·관계 심화 | 캐릭터↔캐릭터 관계를 대화로 갱신, 질투/갈등 이벤트, 감정별 표정 매핑 |
 | 7 | 스토리 아크·분기·결말 | 선택지를 스토리 분기에 연결, 챕터 진행 조건, 엔딩 수집 |

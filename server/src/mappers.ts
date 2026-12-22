@@ -1,4 +1,5 @@
 import type {
+  AppearanceMeta,
   Character,
   CharacterExpression,
   CharacterOutfit,
@@ -13,6 +14,7 @@ import type {
   MemoryType,
   Story,
   StoryBranch,
+  User,
   VoiceMeta,
   VoiceSettings,
   World,
@@ -39,11 +41,94 @@ export function rowToWorld(r: Row): World {
   };
 }
 
-export function rowToCharacter(r: Row): Character {
+export function rowToUser(r: Row): User & { isGuest: boolean } {
+  return {
+    id: String(r.id),
+    username: String(r.username),
+    displayName: String(r.display_name),
+    createdAt: String(r.created_at),
+    isGuest: !!r.is_guest || String(r.id) === 'local-user',
+  };
+}
+
+export const EMPTY_APPEARANCE_META: AppearanceMeta = {
+  hair: '',
+  background: '',
+  pose: '',
+  seasonalOutfits: { spring: '', summer: '', autumn: '', winter: '' },
+  imagePrompt: '',
+};
+
+export function normalizeAppearanceMeta(input: unknown): AppearanceMeta {
+  const v = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const s = v.seasonalOutfits && typeof v.seasonalOutfits === 'object' ? (v.seasonalOutfits as Record<string, unknown>) : {};
+  return {
+    hair: String(v.hair ?? '').slice(0, 80),
+    background: String(v.background ?? '').slice(0, 120),
+    pose: String(v.pose ?? '').slice(0, 80),
+    seasonalOutfits: {
+      spring: String(s.spring ?? '').slice(0, 120),
+      summer: String(s.summer ?? '').slice(0, 120),
+      autumn: String(s.autumn ?? '').slice(0, 120),
+      winter: String(s.winter ?? '').slice(0, 120),
+    },
+    imagePrompt: String(v.imagePrompt ?? '').slice(0, 1200),
+  };
+}
+
+export function normalizeVoiceSettings(input: unknown): VoiceSettings {
+  const v = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const rawRate = typeof v.rate === 'number' && Number.isFinite(v.rate) ? v.rate : 1;
+  const rate = Math.max(0.7, Math.min(1.4, Math.round(rawRate * 100) / 100));
+  return {
+    pitch: String(v.pitch ?? '보통').slice(0, 12),
+    speed: String(v.speed ?? (rate >= 1.1 ? '빠름' : rate <= 0.9 ? '느림' : '보통')).slice(0, 12),
+    timbre: String(v.timbre ?? '').slice(0, 80),
+    sampleLine: String(v.sampleLine ?? '').slice(0, 300),
+    rate,
+    preset: String(v.preset ?? '').slice(0, 40),
+    voiceName: String(v.voiceName ?? '').slice(0, 120),
+    emotionVoice: v.emotionVoice !== false,
+  };
+}
+
+export function normalizeExpressions(input: unknown): CharacterExpression[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((x) => x && typeof x === 'object')
+    .slice(0, 12)
+    .map((x, i) => {
+      const e = x as Record<string, unknown>;
+      const label = String(e.label ?? '').trim().slice(0, 40);
+      const name = String(e.name ?? `expr_${i + 1}`).trim().slice(0, 30) || `expr_${i + 1}`;
+      return { name, label: label || name, prompt: String(e.prompt ?? '').slice(0, 300) };
+    })
+    .filter((e) => e.label);
+}
+
+export function normalizeOutfits(input: unknown): CharacterOutfit[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((x) => x && typeof x === 'object')
+    .slice(0, 12)
+    .map((x, i) => {
+      const o = x as Record<string, unknown>;
+      const name = String(o.name ?? '').trim().slice(0, 40);
+      return {
+        name: name || `의상 ${i + 1}`,
+        description: String(o.description ?? '').slice(0, 300),
+        ...(o.season ? { season: String(o.season).slice(0, 12) } : {}),
+      };
+    })
+    .filter((o) => o.name);
+}
+
+export function rowToCharacter(r: Row, isFavorite?: boolean): Character {
   return {
     id: String(r.id),
     worldId: String(r.world_id),
     ownerId: r.owner_id ? String(r.owner_id) : null,
+    shareCode: r.share_code ? String(r.share_code) : null,
     name: String(r.name),
     age: String(r.age ?? ''),
     gender: String(r.gender ?? ''),
@@ -65,15 +150,15 @@ export function rowToCharacter(r: Row): Character {
     imageUrl: r.image_url ? String(r.image_url) : null,
     expressions: safeJsonParse<CharacterExpression[]>(r.expressions, []),
     outfits: safeJsonParse<CharacterOutfit[]>(r.outfits, []),
-    voiceSettings: safeJsonParse<VoiceSettings>(r.voice_settings, {
-      pitch: '보통',
-      speed: '보통',
-      timbre: '',
-    }),
+    appearanceMeta: normalizeAppearanceMeta(safeJsonParse<Record<string, unknown>>(r.appearance_meta, {})),
+    voiceSettings: normalizeVoiceSettings(
+      safeJsonParse<VoiceSettings>(r.voice_settings, { pitch: '보통', speed: '보통', timbre: '' }),
+    ),
     popularity: Number(r.popularity ?? 0),
     recommendScore: Number(r.recommend_score ?? 0),
     isPublic: !!r.is_public,
-    isFavorite: !!r.is_favorite,
+    /* 즐겨찾기는 사용자별 favorites 테이블 기준 (row.is_favorite 레거시 값은 사용하지 않음) */
+    isFavorite: isFavorite ?? false,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -82,6 +167,7 @@ export function rowToCharacter(r: Row): Character {
 export function rowToMemory(r: Row): Memory {
   return {
     id: String(r.id),
+    userId: String(r.user_id ?? 'local-user'),
     characterId: String(r.character_id),
     worldId: String(r.world_id),
     conversationId: r.conversation_id ? String(r.conversation_id) : null,
@@ -124,7 +210,6 @@ export function rowToEmotionState(r: Row): EmotionStateRow {
     updatedAt: String(r.updated_at),
   };
 }
-
 export function rowToRelation(r: Row): CharacterRelation {
   return {
     id: String(r.id),

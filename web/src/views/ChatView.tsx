@@ -151,7 +151,11 @@ export function ChatView({ conversationId, aiMeta, onBack, onOpenMemory }: Props
 
   const playVoice = (m: Message) => {
     const text = m.voiceMeta?.speakText || m.content;
-    const ok = speakText(text, { rate: m.voiceMeta?.speed ?? 1, pitch: m.voiceMeta?.pitch ?? 1 });
+    const ok = speakText(text, {
+      rate: m.voiceMeta?.speed ?? (typeof character?.voiceSettings?.rate === 'number' ? character.voiceSettings.rate : 1),
+      pitch: m.voiceMeta?.pitch ?? 1,
+      voiceName: character?.voiceSettings?.voiceName || undefined,
+    });
     flash(ok ? '🔊 기기 음성으로 읽었어요 (브라우저 음성 합성)' : '이 기기에서는 음성 합성을 지원하지 않아요');
   };
 

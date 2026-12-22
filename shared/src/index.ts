@@ -253,6 +253,34 @@ export interface CharacterExpression {
 export interface CharacterOutfit {
   name: string;
   description: string;
+  /** 공통 / 봄 / 여름 / 가을 / 겨울 */
+  season?: string;
+}
+
+export const SEASON_KEYS = ['spring', 'summer', 'autumn', 'winter'] as const;
+export type SeasonKey = (typeof SEASON_KEYS)[number];
+export const SEASON_LABEL: Record<SeasonKey, string> = {
+  spring: '봄',
+  summer: '여름',
+  autumn: '가을',
+  winter: '겨울',
+};
+
+export interface SeasonalOutfits {
+  spring: string;
+  summer: string;
+  autumn: string;
+  winter: string;
+}
+
+/** 외형 일관성 메타 — 외부 이미지 생성 API(ImageProvider) 확장 대비 슬롯 구조 */
+export interface AppearanceMeta {
+  hair: string;
+  background: string;
+  pose: string;
+  seasonalOutfits: SeasonalOutfits;
+  /** 캐릭터 14필드 + 외형 메타로 조합한 이미지 생성용 일관성 프롬프트 */
+  imagePrompt?: string;
 }
 
 export interface VoiceSettings {
@@ -260,12 +288,63 @@ export interface VoiceSettings {
   speed: string;
   timbre: string;
   sampleLine?: string;
+  /** 말하는 속도 배율 0.7x ~ 1.4x (Web Speech rate) */
+  rate?: number;
+  /** 프리셋 id (VOICE_PRESETS) */
+  preset?: string;
+  /** 기기 Web Speech API 음성 이름 (비어 있으면 한국어 기본 음성) */
+  voiceName?: string;
+  /** 감정별 음성 변화(속도·음높이 미세 조정) on/off */
+  emotionVoice?: boolean;
 }
+
+export interface VoicePreset {
+  id: string;
+  label: string;
+  pitchValue: number;
+  rateOffset: number;
+  timbre: string;
+  description: string;
+}
+
+export const VOICE_PRESETS: VoicePreset[] = [
+  { id: 'clear_soprano', label: '맑은 소프라노', pitchValue: 1.16, rateOffset: 0.04, timbre: '맑은 소프라노', description: '밝고 또렷한 높은 목소리' },
+  { id: 'calm_alto', label: '차분한 알토', pitchValue: 1.0, rateOffset: -0.03, timbre: '차분한 알토', description: '중간 높이의 안정적인 목소리' },
+  { id: 'deep_baritone', label: '낮은 바리톤', pitchValue: 0.84, rateOffset: -0.05, timbre: '낮은 바리톤', description: '중저음의 깊은 목소리' },
+  { id: 'bright_energetic', label: '활기찬 보이스', pitchValue: 1.1, rateOffset: 0.1, timbre: '활기찬 톤', description: '빠르고 생기 넘치는 목소리' },
+  { id: 'soft_whisper', label: '속삭이는 소프트', pitchValue: 1.04, rateOffset: -0.08, timbre: '부드러운 속삭임', description: '조용하고 다정한 목소리' },
+];
+
+export const EXPRESSION_PRESETS: { name: string; label: string; prompt: string }[] = [
+  { name: 'default', label: '무심한 표정', prompt: '' },
+  { name: 'smile', label: '살짝 웃는 표정', prompt: '' },
+  { name: 'blush', label: '얼굴이 빨개진 표정', prompt: '' },
+  { name: 'angry', label: '화난 표정', prompt: '' },
+  { name: 'surprised', label: '놀란 표정', prompt: '' },
+  { name: 'sad', label: '슬픈 표정', prompt: '' },
+  { name: 'wink', label: '윙크하는 표정', prompt: '' },
+  { name: 'serious', label: '진지한 표정', prompt: '' },
+];
+
+export const OUTFIT_PRESETS: { name: string; description: string; season?: string }[] = [
+  { name: '교복', description: '단정한 학교 교복' },
+  { name: '사복', description: '편한 오버핏 후드와 청바지' },
+  { name: '한복', description: '은은한 빛깔의 한복' },
+  { name: '정장', description: '깔끔한 재킷 정장' },
+  { name: '트레이닝복', description: '가벼운 운동복' },
+  { name: '겨울 코트', description: '따뜻한 울 코트와 목도리', season: '겨울' },
+];
+
+export const HAIR_PRESETS = ['흑발 단발', '흑발 장발', '갈색 웨이브', '금발 트윈테일', '은발 숏컷', '청발 장발'];
+export const BACKGROUND_PRESETS = ['교실 창가', '도서관 서가', '벚꽃 거리', '별빛 우주정거장', '중세 마탑', '노을 지는 옥상'];
+export const POSE_PRESETS = ['자연스럽게 서 있기', '책상에 앉아 있기', '뒤돌아보기', '팔짱을 끼고 서기', '창가에 기대기', '걷는 중']; 
 
 export interface Character {
   id: string;
   worldId: string;
   ownerId: string | null;
+  /** 공유 링크/코드용 8자 코드 (모든 캐릭터 발급) */
+  shareCode?: string | null;
   /* 직접 제작 14필드 */
   name: string;
   age: string;
@@ -289,6 +368,7 @@ export interface Character {
   imageUrl: string | null;
   expressions: CharacterExpression[];
   outfits: CharacterOutfit[];
+  appearanceMeta: AppearanceMeta;
   voiceSettings: VoiceSettings;
   popularity: number;
   recommendScore: number;
@@ -325,6 +405,7 @@ export interface CharacterRelation {
 
 export interface Memory {
   id: string;
+  userId: string;
   characterId: string;
   worldId: string;
   conversationId: string | null;
@@ -474,13 +555,6 @@ export interface HealthResponse {
 /* ────────────────────────────────────────────────────────────
  * API 요청 / 응답
  * ──────────────────────────────────────────────────────────── */
-export interface CharacterListQuery {
-  world?: string;
-  q?: string;
-  sort?: 'recommend' | 'popular' | 'recent';
-  favorite?: boolean;
-}
-
 export interface CharacterListResponse {
   characters: Character[];
   total: number;
@@ -576,6 +650,7 @@ export interface CharacterCreateRequest {
   imageUrl?: string | null;
   expressions?: CharacterExpression[];
   outfits?: CharacterOutfit[];
+  appearanceMeta?: Partial<AppearanceMeta>;
   voiceSettings?: Partial<VoiceSettings>;
   isPublic?: boolean;
 }
@@ -659,6 +734,55 @@ export interface AuthRequest {
 export interface AuthResponse {
   token: string;
   user: User;
+}
+
+export interface AuthStats {
+  characters: number;
+  publicCharacters: number;
+  conversations: number;
+  memories: number;
+  favorites: number;
+  worlds: number;
+}
+
+export interface AuthMeResponse extends User {
+  isGuest: boolean;
+  stats: AuthStats;
+}
+
+export interface AuthUpdateRequest {
+  displayName?: string;
+}
+
+export interface PasswordChangeRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ImageUploadRequest {
+  dataUrl: string;
+  filename?: string;
+}
+
+export interface ImageUploadResponse {
+  url: string;
+  mime: string;
+  size: number;
+}
+
+export interface CharacterShareResponse {
+  characterId: string;
+  character: Character;
+}
+
+export interface CharacterListQuery {
+  world?: string;
+  q?: string;
+  sort?: 'recommend' | 'popular' | 'recent';
+  favorite?: boolean;
+  /** public = 공개 탐색 전용, mine = 내 캐릭터 전체(비공개 포함) */
+  scope?: 'public' | 'all';
+  mine?: boolean;
 }
 
 export const MEMORY_SEARCH_WEIGHTS = {

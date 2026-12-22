@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import type { CharacterDetailResponse } from '@ai-roleplay/shared';
-import { EMOTION_META, MEMORY_TYPE_META, MEMORY_TYPES } from '@ai-roleplay/shared';
+import { EMOTION_META, MEMORY_TYPE_META, MEMORY_TYPES, SEASON_KEYS, SEASON_LABEL, VOICE_PRESETS } from '@ai-roleplay/shared';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import { Portrait } from '../components/Avatar';
 import {
   IconBack,
   IconChat,
   IconClock,
+  IconEdit,
   IconHeart,
   IconMask,
   IconMemory,
   IconSpeaker,
+  IconSparkle,
   IconUsers,
 } from '../components/icons';
 import { cx, emotionBars, formatWorldTime, speakText, topEmotionsOf } from '../utils';
@@ -20,9 +23,11 @@ interface Props {
   onBack: () => void;
   onOpenChat: (conversationId: string) => void;
   onOpenMemory: (characterId: string) => void;
+  onEditCharacter?: (characterId: string) => void;
 }
 
-export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMemory }: Props) {
+export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMemory, onEditCharacter }: Props) {
+  const { user, openAuth } = useAuth();
   const [detail, setDetail] = useState<CharacterDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -78,12 +83,41 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
 
   const playVoice = () => {
     if (!detail) return;
-    const text = detail.character.voiceSettings?.sampleLine || detail.character.greeting.replace(/\*[^*]+\*/g, '');
+    const c = detail.character;
+    const vs = c.voiceSettings;
+    const preset = VOICE_PRESETS.find((p) => p.id === vs?.preset);
+    const text = vs?.sampleLine || c.greeting.replace(/\*[^*]+\*/g, '') || c.name;
     const ok = speakText(text, {
-      rate: detail.character.voiceSettings?.speed === '빠름' ? 1.15 : detail.character.voiceSettings?.speed === '느림' ? 0.88 : 1,
-      pitch: detail.character.voiceSettings?.pitch === '높음' ? 1.15 : detail.character.voiceSettings?.pitch === '낮음' ? 0.85 : 1,
+      rate: typeof vs?.rate === 'number' ? vs.rate : vs?.speed === '빠름' ? 1.15 : vs?.speed === '느림' ? 0.88 : 1,
+      pitch: preset ? preset.pitchValue : vs?.pitch === '높음' ? 1.15 : vs?.pitch === '낮음' ? 0.85 : 1,
+      voiceName: vs?.voiceName || undefined,
     });
     flash(ok ? '기기 음성으로 목소리를 재생했어요 (웹 음성 합성)' : '이 기기에서는 음성 합성을 지원하지 않아요');
+  };
+
+  const copyShareLink = async (code: string) => {
+    const link = `${window.location.origin}/?c=${code}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+        flash('공유 링크를 복사했어요');
+        return;
+      }
+      throw new Error('no clipboard');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        flash(document.execCommand('copy') ? '공유 링크를 복사했어요' : `공유 링크: ${link}`);
+      } catch {
+        flash(`공유 링크: ${link}`);
+      }
+      ta.remove();
+    }
   };
 
   if (loading) {
@@ -114,6 +148,9 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
   const top = topEmotionsOf(detail.emotions, 3);
   const world = detail.world;
   const clock = formatWorldTime(detail.clock.currentTime);
+  const isOwner = !!c.ownerId && c.ownerId === user?.id;
+  const meta = c.appearanceMeta;
+  const canShare = !!c.shareCode && (c.isPublic || isOwner);
 
   return (
     <div className="page page-with-nav" data-testid="detail-view">
@@ -142,6 +179,11 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                   {world.emoji} {world.name}
                 </span>
                 <span className="badge badge-accent">독립 세계관 · 기억 격리</span>
+                {isOwner && (
+                  <span className={cx('badge', c.isPublic ? 'badge-new' : 'badge-soft')} data-testid="detail-visibility">
+                    {c.isPublic ? '🌐 공개 캐릭터' : '🔒 비공개 (나만 보기)'}
+                  </span>
+                )}
               </div>
               <h1>{c.name}</h1>
               <div className="hero-meta">
@@ -172,6 +214,24 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
               기억 관리
             </button>
           </div>
+          {isOwner && onEditCharacter && (
+            <button className="btn btn-ghost btn-block btn-sm" style={{ marginTop: 8 }} onClick={() => onEditCharacter(c.id)} data-testid="detail-edit">
+              <IconEdit size={15} /> 내 캐릭터 수정하기
+            </button>
+          )}
+          {canShare && c.shareCode && (
+            <div className="share-box" style={{ marginTop: 10 }} data-testid="detail-share-box">
+              <div className="share-head">
+                🔗 공유 링크 <span className="badge badge-soft">코드 {c.shareCode}</span>
+              </div>
+              <div className="share-row">
+                <input className="input" readOnly value={`${window.location.origin}/?c=${c.shareCode}`} onFocus={(e) => e.target.select()} data-testid="detail-share-link" />
+                <button className="btn btn-secondary btn-sm" onClick={() => void copyShareLink(c.shareCode!)} data-testid="detail-copy-share">
+                  복사
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="card" style={{ marginTop: 12, padding: '13px 16px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -249,6 +309,97 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                 <dd className="quote">{c.greeting || '—'}</dd>
               </div>
             </dl>
+          </div>
+
+          {/* 외형 · 이미지 일관성 메타 슬롯 */}
+          <div className="card" style={{ marginTop: 12 }} data-testid="appearance-card">
+            <div className="section-head" style={{ margin: '0 0 10px' }}>
+              <h2 className="section-title">
+                <IconSparkle size={17} style={{ color: '#f0abfc' }} /> 외형 슬롯 <span className="count">일관성 메타</span>
+              </h2>
+              <span className="badge badge-soft">{c.expressions.length} 표정 · {c.outfits.length} 복장</span>
+            </div>
+            <dl className="info-list">
+              <div className="info-row">
+                <dt>헤어</dt>
+                <dd>{meta?.hair || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>배경</dt>
+                <dd>{meta?.background || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>자세</dt>
+                <dd>{meta?.pose || '—'}</dd>
+              </div>
+              <div className="info-row">
+                <dt>계절 의상</dt>
+                <dd>
+                  {SEASON_KEYS.some((k) => meta?.seasonalOutfits?.[k]) ? (
+                    <div className="season-view">
+                      {SEASON_KEYS.map((k) => (
+                        <span key={k} className="badge badge-soft">
+                          {SEASON_LABEL[k]}: {meta?.seasonalOutfits?.[k] || '—'}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div className="info-row">
+                <dt>표정 슬롯</dt>
+                <dd>
+                  {c.expressions.length > 0 ? (
+                    <div className="season-view">
+                      {c.expressions.map((e) => (
+                        <span key={e.name + e.label} className="badge badge-soft">
+                          {e.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div className="info-row">
+                <dt>복장 슬롯</dt>
+                <dd>
+                  {c.outfits.length > 0 ? (
+                    <div className="season-view">
+                      {c.outfits.map((o) => (
+                        <span key={o.name} className="badge badge-soft">
+                          {o.name}
+                          {o.season ? ` · ${o.season}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div className="info-row">
+                <dt>음성 설정</dt>
+                <dd>
+                  {VOICE_PRESETS.find((p) => p.id === c.voiceSettings?.preset)?.label ?? '직접 설정'} · {typeof c.voiceSettings?.rate === 'number' ? c.voiceSettings.rate.toFixed(2) : '1.00'}x · 감정별
+                  음성 변화 {c.voiceSettings?.emotionVoice === false ? 'OFF' : 'ON'}
+                  {c.voiceSettings?.voiceName ? ` · ${c.voiceSettings.voiceName}` : ''}
+                </dd>
+              </div>
+              {meta?.imagePrompt && (
+                <div className="info-row">
+                  <dt>이미지 프롬프트</dt>
+                  <dd className="quote">{meta.imagePrompt}</dd>
+                </div>
+              )}
+            </dl>
+            <p className="field-hint" style={{ marginTop: 8 }}>
+              외부 이미지 생성 API(ImageProvider) 연결 시 이 슬롯·프롬프트로 표정·복장·계절별 변형 이미지를 생성합니다. 현재는 메타데이터
+              저장·표시까지 동작해요.
+            </p>
           </div>
 
           <div className="card" style={{ marginTop: 12 }} data-testid="emotion-card">

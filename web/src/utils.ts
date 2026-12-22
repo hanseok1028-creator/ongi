@@ -109,17 +109,23 @@ export function truncate(s: string, max: number): string {
 }
 
 /** 브라우저(기기) 음성 합성으로 대사 읽기 — 외부 TTS API 없이 동작 */
-export function speakText(text: string, opts: { rate?: number; pitch?: number } = {}): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+export function speakText(
+  text: string,
+  opts: { rate?: number; pitch?: number; voiceName?: string } = {},
+): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
   try {
+    const clean = text.replace(/\*[^*]+\*/g, '').trim();
+    if (!clean) return false;
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text.replace(/\*[^*]+\*/g, '').trim());
+    const utter = new SpeechSynthesisUtterance(clean);
     utter.lang = 'ko-KR';
-    utter.rate = opts.rate ?? 1;
-    utter.pitch = opts.pitch ?? 1;
+    utter.rate = Math.max(0.5, Math.min(2, opts.rate ?? 1));
+    utter.pitch = Math.max(0.5, Math.min(2, opts.pitch ?? 1));
     const voices = window.speechSynthesis.getVoices();
-    const ko = voices.find((v) => v.lang.toLowerCase().startsWith('ko'));
-    if (ko) utter.voice = ko;
+    let picked = opts.voiceName ? voices.find((v) => v.name === opts.voiceName) : undefined;
+    if (!picked) picked = voices.find((v) => v.lang.toLowerCase().startsWith('ko'));
+    if (picked) utter.voice = picked;
     window.speechSynthesis.speak(utter);
     return true;
   } catch {

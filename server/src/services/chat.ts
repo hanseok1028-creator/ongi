@@ -55,6 +55,11 @@ export function characterRow(id: string): Character | null {
   return row ? rowToCharacter(row as Record<string, unknown>) : null;
 }
 
+/** 공개 캐릭터는 누구나, 비공개 캐릭터는 소유자만 접근할 수 있다. */
+export function characterAccessible(userId: string, character: Character): boolean {
+  return character.isPublic || character.ownerId === userId;
+}
+
 export function worldOf(character: Character): World {
   const row = db.prepare('SELECT * FROM worlds WHERE id = ?').get(character.worldId);
   if (!row) throw new Error('world not found');
@@ -102,11 +107,26 @@ function insertMessageRow(input: {
 function localVoice(character: Character, values: EmotionValues, text: string): VoiceMeta {
   const dom = dominantEmotion(values);
   const vs = character.voiceSettings || { pitch: '보통', speed: '보통', timbre: '' };
+  const baseRate =
+    typeof vs.rate === 'number' ? vs.rate : /빠름|경쾌/.test(vs.speed) ? 1.15 : /느림|차분/.test(vs.speed) ? 0.85 : 1;
+  const basePitch = /높음|밝음/.test(vs.pitch) ? 1.1 : /낮음|중저/.test(vs.pitch) ? 0.9 : 1;
+  let rate = baseRate;
+  let pitch = basePitch;
+  /* 감정별 음성 변화 on: 기쁨/설렘은 조금 빠르고 높게, 슬픔/외로움은 조금 느리고 낮게 */
+  if (vs.emotionVoice !== false) {
+    if (['joy', 'excitement', 'surprise', 'affection'].includes(dom.key)) {
+      rate = Math.min(1.4, rate * 1.06);
+      pitch = Math.min(1.35, pitch * 1.04);
+    } else if (['sadness', 'loneliness', 'hurt', 'longing', 'fear', 'anxiety'].includes(dom.key)) {
+      rate = Math.max(0.7, rate * 0.94);
+      pitch = Math.max(0.7, pitch * 0.96);
+    }
+  }
   return {
     tone: `${vs.timbre || '기본 음색'} · ${dom.key}`,
     emotion: dom.key,
-    speed: /빠름|경쾌/.test(vs.speed) ? 1.15 : /느림|차분/.test(vs.speed) ? 0.85 : 1,
-    pitch: /높음|밝음/.test(vs.pitch) ? 1.1 : /낮음|중저/.test(vs.pitch) ? 0.9 : 1,
+    speed: Math.round(rate * 100) / 100,
+    pitch: Math.round(pitch * 100) / 100,
     durationSec: Math.max(1, Math.round(text.replace(/\s/g, '').length / 5.5)),
     speakText: text,
   };
@@ -115,7 +135,9 @@ function localVoice(character: Character, values: EmotionValues, text: string): 
 /** 캐릭터와의 대화를 가져오거나 새로 시작한다 (첫 인사 메시지 1개 생성). */
 export function createConversation(userId: string, characterId: string): Conversation {
   const character = characterRow(characterId);
-  if (!character) throw Object.assign(new Error('character not found'), { status: 404 });
+  if (!character || !characterAccessible(userId, character)) {
+    throw Object.assign(new Error('캐릭터를 찾을 수 없습니다.'), { status: 404 });
+  }
   const existing = db
     .prepare('SELECT * FROM conversations WHERE user_id = ? AND character_id = ? ORDER BY last_message_at DESC LIMIT 1')
     .get(userId, characterId);
@@ -130,7 +152,7 @@ export function createConversation(userId: string, characterId: string): Convers
      VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, ?)`,
   ).run(id, character.id, world.id, userId, character.name, ts, ts, ts);
 
-  const emotions = getEmotionState(character.id);
+  const emotions = getEmotionState(userId, character.id);
   const parsed = parseGreeting(character.greeting || '…안녕.');
   const pseudoCtx: ReplyContext = {
     character,
@@ -194,6 +216,7 @@ export async function getConversationDetail(conversationId: string, userId: stri
   await processProactive(userId);
   const conv = getConversationRow(conversationId);
   if (!conv) throw Object.assign(new Error('conversation not found'), { status: 404 });
+  if (conv.userId !== userId) throw Object.assign(new Error('이 대화에 접근할 수 없습니다.'), { status: 403 });
   const character = characterRow(conv.characterId);
   if (!character) throw Object.assign(new Error('character not found'), { status: 404 });
   const world = worldOf(character);
@@ -203,13 +226,16 @@ export async function getConversationDetail(conversationId: string, userId: stri
     character,
     world,
     messages: getMessages(conv.id),
-    emotions: getEmotionState(character.id),
+    emotions: getEmotionState(userId, character.id),
     clock,
-    memories: listMemories(character.id),
+    memories: listMemories(character.id, userId),
   };
 }
 
-export function markConversationRead(conversationId: string): Conversation | null {
+export function markConversationRead(conversationId: string, userId: string): Conversation | null {
+  const conv = getConversationRow(conversationId);
+  if (!conv) return null;
+  if (conv.userId !== userId) return null;
   db.prepare('UPDATE conversations SET unread_count = 0 WHERE id = ?').run(conversationId);
   db.prepare(
     `UPDATE world_events SET acknowledged = 1 WHERE conversation_id = ? AND type = 'proactive_message'`,
@@ -248,7 +274,7 @@ export async function processProactive(userId: string): Promise<{ generated: num
         hoursElapsed: hoursSinceUser,
         seed,
       });
-      const emotions = getEmotionState(character.id);
+      const emotions = getEmotionState(userId, character.id);
       const ts = nowIso();
       insertMessageRow({
         conversationId: conv.id,
@@ -265,10 +291,11 @@ export async function processProactive(userId: string): Promise<{ generated: num
         `UPDATE conversations SET unread_count = unread_count + 1, last_message_at = ?, last_proactive_at = ? WHERE id = ?`,
       ).run(ts, ts, conv.id);
       db.prepare(
-        `INSERT INTO world_events(id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
-         VALUES (?, ?, ?, ?, 'proactive_message', ?, ?, ?, 0)`,
+        `INSERT INTO world_events(id, user_id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
+         VALUES (?, ?, ?, ?, ?, 'proactive_message', ?, ?, ?, 0)`,
       ).run(
         uid('evt'),
+        userId,
         world.id,
         character.id,
         conv.id,
@@ -281,14 +308,16 @@ export async function processProactive(userId: string): Promise<{ generated: num
       /* 24세계시간 이상 비어 있었으면 오프라인 사건도 하나 기록 */
       if (hoursSinceUser >= 24) {
         const recentOffline = db
-          .prepare(`SELECT COUNT(*) AS c FROM world_events WHERE world_id = ? AND type = 'offline_event' AND occurred_at > ?`)
-          .get(world.id, new Date(now - 24 * 3600_000).toISOString()) as { c: number };
+          .prepare(
+            `SELECT COUNT(*) AS c FROM world_events WHERE world_id = ? AND user_id = ? AND type = 'offline_event' AND occurred_at > ?`,
+          )
+          .get(world.id, userId, new Date(now - 24 * 3600_000).toISOString()) as { c: number };
         if (Number(recentOffline.c) === 0) {
           const tpl = pickDeterministic(PROACTIVE_OFFLINE_EVENTS[world.slug] ?? PROACTIVE_OFFLINE_EVENTS.default, seed + 3);
           db.prepare(
-            `INSERT INTO world_events(id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
-             VALUES (?, ?, ?, NULL, 'offline_event', ?, ?, ?, 1)`,
-          ).run(uid('evt'), world.id, character.id, tpl.title, tpl.description, ts);
+            `INSERT INTO world_events(id, user_id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
+             VALUES (?, ?, ?, ?, NULL, 'offline_event', ?, ?, ?, 1)`,
+          ).run(uid('evt'), userId, world.id, character.id, tpl.title, tpl.description, ts);
           events += 1;
         }
       }
@@ -322,7 +351,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
   const history = getMessages(conv.id, 30);
 
   /* 1. 기억 자동 추출 (사용자 메시지 + 행동 묘사) */
-  const existingMemories = listMemories(character.id);
+  const existingMemories = listMemories(character.id, userId);
   const candidates = extractMemoriesFromText(`${content} ${action}`.trim(), character.name);
   const extracted: Memory[] = [];
   const conflicts: Memory[] = [];
@@ -337,6 +366,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
       conflicts.push(...conflicting);
     }
     const created = insertMemory({
+      userId,
       characterId: character.id,
       worldId: world.id,
       conversationId: conv.id,
@@ -363,12 +393,13 @@ export async function sendMessage(conversationId: string, userId: string, input:
   }
 
   /* 2. 감정 분석 + 누적 */
-  const emotionRow = getEmotionState(character.id);
+  const emotionRow = getEmotionState(userId, character.id);
   const analysis = analyzeEmotion(`${content} ${action}`.trim());
   const intent = detectIntent(content || action);
   const nextValues = applyEmotionDelta(emotionRow.values, analysis.delta, emotionRow.baseline);
   const mood = moodFromEmotions(nextValues);
   const savedEmotions = saveEmotionState(
+    userId,
     character.id,
     nextValues,
     emotionRow.baseline,
@@ -436,6 +467,7 @@ export async function sendMessage(conversationId: string, userId: string, input:
       };
       if (isDuplicateCandidate(cand, existingMutable)) continue;
       const created = insertMemory({
+        userId,
         characterId: character.id,
         worldId: world.id,
         conversationId: conv.id,
@@ -491,9 +523,9 @@ export async function sendMessage(conversationId: string, userId: string, input:
     const title = `새 기억 저장 · ${MEMORY_TYPE_META[m.type].label}`;
     const description = `${character.name}: ${truncate(m.content, 100)}`;
     db.prepare(
-      `INSERT INTO world_events(id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
-       VALUES (?, ?, ?, ?, 'world_event', ?, ?, ?, 1)`,
-    ).run(evtId, world.id, character.id, conv.id, title, description, replyCreatedAt);
+      `INSERT INTO world_events(id, user_id, world_id, character_id, conversation_id, type, title, description, occurred_at, acknowledged)
+       VALUES (?, ?, ?, ?, ?, 'world_event', ?, ?, ?, 1)`,
+    ).run(evtId, userId, world.id, character.id, conv.id, title, description, replyCreatedAt);
     events.push({
       id: evtId,
       worldId: world.id,
@@ -533,12 +565,12 @@ export function worldBySlug(slug: string): World | null {
   return worldRowByIdOrSlug(slug);
 }
 
-export function recentMemoriesFor(character: Character): Memory[] {
-  return listMemories(character.id).slice(0, 5);
+export function recentMemoriesFor(character: Character, userId: string): Memory[] {
+  return listMemories(character.id, userId).slice(0, 5);
 }
 
-export function memoryCountsFor(character: Character) {
-  return countsByType(listMemories(character.id));
+export function memoryCountsFor(character: Character, userId: string) {
+  return countsByType(listMemories(character.id, userId));
 }
 
 export function todaySeoul(): string {

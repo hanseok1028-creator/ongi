@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AIMeta, BackupPayload, World, WorldDetailResponse, WorldEvent } from '@ai-roleplay/shared';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import {
   IconCheck,
   IconClock,
@@ -29,6 +30,7 @@ const EVENT_META: Record<WorldEvent['type'], { emoji: string; label: string; cls
 };
 
 export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Props) {
+  const { user, isGuest, openAuth, logout, refresh } = useAuth();
   const [slug, setSlug] = useState('academy');
   const [detail, setDetail] = useState<WorldDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,6 +47,85 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  /* 계정 카드 상태 */
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user) setNameDraft(user.displayName);
+  }, [user]);
+
+  /* 더보기 탭 진입 시 계정 통계(캐릭터·대화·기억·즐겨찾기)를 최신으로 갱신 */
+  useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const saveDisplayName = async () => {
+    const v = nameDraft.trim();
+    setAccountError(null);
+    if (v.length < 1) {
+      setAccountError('닉네임을 입력해 주세요.');
+      return;
+    }
+    if (v.length > 20) {
+      setAccountError('닉네임은 20자 이하로 입력해 주세요.');
+      return;
+    }
+    setSavingName(true);
+    try {
+      await api.updateMe({ displayName: v });
+      await refresh();
+      flash('닉네임을 저장했어요');
+    } catch (e) {
+      setAccountError((e as Error).message);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const changePassword = async () => {
+    setAccountError(null);
+    if (curPw.length < 1 || newPw.length < 6) {
+      setAccountError('새 비밀번호는 6자 이상이어야 합니다.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await api.changePassword({ currentPassword: curPw, newPassword: newPw });
+      setCurPw('');
+      setNewPw('');
+      setPwOpen(false);
+      flash('비밀번호를 변경했어요 (다른 기기 세션은 로그아웃됨)');
+    } catch (e) {
+      setAccountError((e as Error).message);
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const downloadBackup = async () => {
+    try {
+      const blob = await api.downloadBackup();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `zeta-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      flash('내 계정 데이터 백업을 내려받았어요');
+    } catch (e) {
+      flash((e as Error).message);
+    }
+  };
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -155,6 +236,10 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
 
   const runRestore = async () => {
     if (!backup) return;
+    if (isGuest) {
+      openAuth({ mode: 'login', message: '백업 복원은 로그인 후 이용할 수 있어요.' });
+      return;
+    }
     setRestoring(true);
     try {
       const res = await api.restoreBackup(backup.payload);
@@ -184,12 +269,136 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       <header className="home-top" style={{ paddingBottom: 14 }}>
         <div>
           <h1 className="page-title">세계관 &amp; 더보기</h1>
-          <p className="page-sub">세계관마다 독립된 공간과 기억, 그리고 혼합형 세계 시계를 관리하세요.</p>
+          <p className="page-sub">계정, 세계관, 혼합형 세계 시계, 백업을 관리하세요.</p>
         </div>
         <span className="engine-pill">
           <span className="dot" /> SQLite 영구 저장
         </span>
       </header>
+
+      {/* ── 내 계정 카드 (3단계) ── */}
+      <div className="card account-card" data-testid="account-card">
+        <div className="account-head">
+          <div className={cx('account-avatar', isGuest && 'guest')}>{isGuest ? '👤' : (user?.displayName ?? '?').slice(0, 1).toUpperCase()}</div>
+          <div className="account-id">
+            <div className="account-name">
+              {user?.displayName ?? '계정 확인 중…'}
+              <span className={cx('badge', isGuest ? 'badge-soft' : 'badge-new')} data-testid="account-status">
+                {isGuest ? '로컬 게스트' : '로그인됨'}
+              </span>
+            </div>
+            <div className="account-handle">
+              {isGuest ? '@local-user · 이 기기의 로컬 기본 계정' : `@${user?.username} · 30일 세션 토큰 유지`}
+            </div>
+          </div>
+        </div>
+
+        {user && (
+          <div className="account-stats" data-testid="account-stats">
+            {([
+              ['내 캐릭터', user.stats.characters, 'characters'],
+              ['공개 캐릭터', user.stats.publicCharacters, 'public'],
+              ['대화', user.stats.conversations, 'conversations'],
+              ['기억', user.stats.memories, 'memories'],
+              ['즐겨찾기', user.stats.favorites, 'favorites'],
+              ['커스텀 세계관', user.stats.worlds, 'worlds'],
+            ] as [string, number, string][]).map(([label, value, key]) => (
+              <div className="account-stat" key={key} data-testid={`acct-stat-${key}`}>
+                <b>{value}</b>
+                <span>{label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="isolation-note" data-testid="isolation-note">
+          🔐{' '}
+          {isGuest
+            ? '게스트 데이터는 로컬 계정(local-user)에만 저장되며, 회원가입·로그인한 다른 계정과 섞이지 않아요.'
+            : '이 계정의 대화·메시지·기억·감정·즐겨찾기·비공개 캐릭터·커스텀 세계관은 다른 계정에 보이지 않아요.'}
+        </div>
+
+        {accountError && (
+          <div className="error-banner" style={{ marginTop: 10, marginBottom: 0 }} data-testid="account-error">
+            {accountError}
+          </div>
+        )}
+
+        {isGuest ? (
+          <div className="account-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => openAuth({ mode: 'register' })} data-testid="account-register-btn">
+              회원가입
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={() => openAuth({ mode: 'login' })} data-testid="account-login-btn">
+              로그인
+            </button>
+          </div>
+        ) : (
+          <div className="account-tools">
+            <div className="account-row">
+              <label className="field-label" htmlFor="account-displayname">
+                닉네임
+              </label>
+              <div className="mini-form" style={{ marginBottom: 0 }}>
+                <input
+                  id="account-displayname"
+                  className="input"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={20}
+                  data-testid="account-displayname-input"
+                />
+                <button className="btn btn-secondary btn-sm" onClick={() => void saveDisplayName()} disabled={savingName} data-testid="account-save-name">
+                  {savingName ? '저장 중…' : '닉네임 저장'}
+                </button>
+              </div>
+            </div>
+            <button className="section-link" style={{ marginTop: 6 }} onClick={() => setPwOpen((v) => !v)} data-testid="account-pw-toggle">
+              {pwOpen ? '비밀번호 변경 닫기' : '비밀번호 변경'}
+            </button>
+            {pwOpen && (
+              <div className="account-pw-box">
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="현재 비밀번호"
+                  value={curPw}
+                  onChange={(e) => setCurPw(e.target.value)}
+                  autoComplete="current-password"
+                  data-testid="account-cur-pw"
+                />
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="새 비밀번호 (6자 이상)"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  autoComplete="new-password"
+                  data-testid="account-new-pw"
+                />
+                <button className="btn btn-primary btn-sm" onClick={() => void changePassword()} disabled={pwBusy} data-testid="account-change-pw">
+                  {pwBusy ? '변경 중…' : '비밀번호 변경'}
+                </button>
+              </div>
+            )}
+            <div className="account-actions">
+              <button className="btn btn-secondary btn-sm" onClick={() => void logout()} data-testid="account-logout">
+                로그아웃
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  void logout();
+                  openAuth({ mode: 'login', message: '다른 계정으로 로그인해 주세요.' });
+                }}
+                data-testid="account-switch"
+              >
+                계정 전환
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="section-head" style={{ marginTop: 4 }}>
         <h2 className="section-title">
@@ -413,17 +622,27 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
           <h2 className="section-title">
             <IconShield size={17} style={{ color: '#86efac' }} /> 데이터 백업 / 복원
           </h2>
-          <span className="badge badge-soft">JSON · SQLite 전체</span>
+          <span className="badge badge-soft">JSON · 내 계정 데이터만</span>
         </div>
         <p className="field-hint" style={{ marginBottom: 12 }}>
-          세계관·캐릭터·7종 기억·감정·관계·대화·메시지·사건·일정·스토리를 한 파일로 내려받거나 복원할 수 있어요. 모든 데이터는 이
-          기기의 server/data/roleplay.db 에 저장됩니다.
+          현재 계정이 소유한 캐릭터·기억·감정·대화·즐겨찾기·커스텀 세계관만 내려받고, 복원 시에도 이 계정의 데이터만 교체합니다. 다른 계정의
+          데이터는 건드리지 않아요. (복원은 로그인 후 이용 가능)
         </p>
         <div className="backup-row">
-          <a className="btn btn-secondary" href="/api/backup" download data-testid="backup-download">
+          <button className="btn btn-secondary" onClick={() => void downloadBackup()} data-testid="backup-download">
             <IconDownload size={16} /> JSON 백업 내려받기
-          </a>
-          <button className="btn btn-secondary" onClick={() => fileRef.current?.click()} data-testid="backup-pick">
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => {
+              if (isGuest) {
+                openAuth({ mode: 'login', message: '백업 복원은 로그인 후 이용할 수 있어요.' });
+                return;
+              }
+              fileRef.current?.click();
+            }}
+            data-testid="backup-pick"
+          >
             <IconUpload size={16} /> 백업 파일 선택…
           </button>
           <input
@@ -495,7 +714,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       </div>
 
       <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--faint)', marginTop: 22, lineHeight: 1.7 }}>
-        ZETA v0.1.0 · 1단계 아키텍처 + 2단계 메인 UI + 핵심 백엔드 골격
+        ZETA v0.2.0 · 3단계 회원가입/로그인(사용자별 격리) + 4단계 캐릭터 제작·관리 고도화
         <br />
         아키텍처 문서: docs/ARCHITECTURE.md · 데이터: server/data/roleplay.db (SQLite)
       </div>

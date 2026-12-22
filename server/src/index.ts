@@ -1,7 +1,7 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PORT, WEB_DIST, DB_PATH } from './config.js';
+import { PORT, WEB_DIST, DB_PATH, UPLOADS_DIR } from './config.js';
 import { migrate } from './db.js';
 import { seedIfEmpty } from './seed.js';
 import { api, apiErrorHandler, ensureLocalUser } from './routes/api.js';
@@ -17,6 +17,18 @@ app.use(express.json({ limit: '12mb' }));
 
 app.use('/api', api);
 app.use('/api', apiErrorHandler);
+
+/* 사용자 업로드 이미지 (server/uploads — 용량 제한·매직바이트 검증 후 저장) */
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+app.use(
+  '/uploads',
+  express.static(UPLOADS_DIR, {
+    maxAge: '7d',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  }),
+);
 
 /* 빌드된 프론트(web/dist)가 있으면 같은 서버에서 정적으로 서빙 (프로덕션 단일 실행) */
 if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {

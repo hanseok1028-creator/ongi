@@ -2942,3 +2942,632 @@ button.meta-chip:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ══════════════════════════════════════════════════════════
+   ZETA 3~4단계 — 인증 모달 · 계정 카드 · 캐릭터 스튜디오
+   ══════════════════════════════════════════════════════════ */
+
+/* ── 헤더/사이드바 계정 버튼 ─────────────────────────────── */
+.account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  transition: background 0.15s, border-color 0.15s;
+  max-width: 136px;
+}
+.account-pill:hover {
+  background: rgba(139, 92, 246, 0.18);
+}
+.account-pill.guest {
+  border-color: var(--border-strong);
+}
+.acct-avatar {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 850;
+  color: #fff;
+  background: var(--grad);
+  box-shadow: 0 3px 10px rgba(139, 92, 246, 0.35);
+}
+.account-pill.guest .acct-avatar {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: none;
+}
+.acct-pill-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.12;
+  min-width: 0;
+}
+.acct-pill-body b {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--text);
+  max-width: 70px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-pill-body small {
+  font-size: 9.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.acct-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 7px #34d399;
+  flex-shrink: 0;
+}
+.side-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+  text-align: left;
+}
+.side-account:hover {
+  border-color: rgba(167, 139, 250, 0.4);
+}
+.acct-side-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.acct-side-body b {
+  font-size: 12px;
+  font-weight: 800;
+}
+.acct-side-body span {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* ── 로그인 / 회원가입 모달 ──────────────────────────────── */
+.auth-backdrop {
+  z-index: 95;
+  align-items: flex-start;
+  padding-top: max(18px, 5dvh);
+  overflow-y: auto;
+}
+.auth-modal {
+  max-width: 430px;
+  position: relative;
+  padding: 22px 18px 18px;
+  background:
+    radial-gradient(420px 180px at 10% -10%, rgba(139, 92, 246, 0.28), transparent 70%),
+    radial-gradient(320px 160px at 110% 0%, rgba(236, 72, 153, 0.18), transparent 70%),
+    linear-gradient(180deg, #1b1b2d, #12121d);
+  border-color: rgba(167, 139, 250, 0.32);
+}
+.auth-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.auth-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-right: 30px;
+}
+.auth-logo {
+  width: 44px;
+  height: 44px;
+  font-size: 20px;
+  border-radius: 15px;
+  flex-shrink: 0;
+}
+.auth-title {
+  font-size: 18px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+}
+.auth-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 3px;
+}
+.auth-message {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #f5d9ff;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(236, 72, 153, 0.14));
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  border-radius: 13px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-weight: 650;
+}
+.auth-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  margin-bottom: 13px;
+}
+.auth-tab {
+  flex: 1;
+  padding: 9px 10px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--muted);
+  transition: background 0.15s, color 0.15s;
+}
+.auth-tab.active {
+  background: var(--grad);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(139, 92, 246, 0.3);
+}
+.auth-features {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.auth-features div {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.auth-features svg {
+  color: #86efac;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 11px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.auth-note {
+  font-size: 10.5px;
+  color: var(--faint);
+  line-height: 1.5;
+  text-align: center;
+  margin-top: 9px;
+}
+
+/* ── 더보기: 내 계정 카드 ────────────────────────────────── */
+.account-card {
+  margin-bottom: 16px;
+  padding: 16px 15px;
+  background:
+    radial-gradient(300px 140px at 100% 0%, rgba(139, 92, 246, 0.16), transparent 70%),
+    var(--surface);
+  border-color: rgba(167, 139, 250, 0.22);
+}
+.account-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  font-weight: 850;
+  color: #fff;
+  background: var(--grad);
+  box-shadow: 0 8px 22px rgba(139, 92, 246, 0.35);
+  flex-shrink: 0;
+}
+.account-avatar.guest {
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+  border: 1px solid var(--border-strong);
+}
+.account-id {
+  min-width: 0;
+  flex: 1;
+}
+.account-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 16px;
+  font-weight: 850;
+  letter-spacing: -0.01em;
+}
+.account-handle {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  word-break: break-all;
+}
+.account-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  margin-top: 13px;
+}
+.account-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 9px 4px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.account-stat b {
+  font-size: 17px;
+  font-weight: 850;
+  color: #e9defc;
+}
+.account-stat span {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.isolation-note {
+  margin-top: 11px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(52, 211, 153, 0.07);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  font-size: 11px;
+  line-height: 1.55;
+  color: #b9f3dc;
+}
+.account-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.account-tools {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.account-row .mini-form {
+  margin-top: 5px;
+}
+.account-pw-box {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  margin-top: 4px;
+}
+
+/* ── 캐릭터 스튜디오: 이미지 업로드 ─────────────────────── */
+.image-studio {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 12px;
+  align-items: start;
+}
+.image-preview {
+  width: 104px;
+  aspect-ratio: 3 / 4;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+.image-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  font-size: 34px;
+  color: #fff;
+  align-items: center;
+  justify-content: center;
+}
+.image-controls {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.image-btn-row {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.upload-msg {
+  font-size: 11px;
+  color: #86efac;
+  word-break: break-all;
+  line-height: 1.4;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+}
+.image-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1.5px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  transition: border-color 0.15s, background 0.15s;
+}
+.image-preset img {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+.image-preset span {
+  font-size: 8.5px;
+  color: var(--muted);
+  font-weight: 700;
+}
+.image-preset.active {
+  border-color: var(--violet-2);
+  background: rgba(139, 92, 246, 0.16);
+}
+.image-preset.active span {
+  color: var(--text);
+}
+.image-controls .field {
+  margin-bottom: 0;
+}
+
+/* ── 슬롯 (표정/복장/헤어/배경/자세/계절) ────────────────── */
+.slot-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 11px 12px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid var(--border);
+}
+.slot-block .field {
+  margin-bottom: 0;
+}
+.slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tag-chip {
+  padding: 5px 9px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.tag-chip:hover {
+  color: var(--text);
+  border-color: rgba(167, 139, 250, 0.4);
+}
+.tag-chip.active {
+  background: rgba(139, 92, 246, 0.22);
+  border-color: rgba(167, 139, 250, 0.55);
+  color: #e6d8ff;
+}
+.slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slot-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.slot-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 10px;
+  font-size: 12px;
+}
+.slot-season {
+  flex: 0 0 74px;
+  padding: 9px 6px;
+  font-size: 11.5px;
+}
+.season-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.season-grid .field {
+  margin-bottom: 0;
+}
+.prompt-box {
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.07), rgba(139, 92, 246, 0.09));
+  border: 1px solid rgba(34, 211, 238, 0.2);
+}
+.prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 800;
+  color: #a5f3fc;
+  margin-bottom: 6px;
+}
+.prompt-text {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+/* ── 음성 설정 패널 ─────────────────────────────────────── */
+.voice-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 12px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(139, 92, 246, 0.12), rgba(236, 72, 153, 0.06));
+  border: 1px solid rgba(167, 139, 250, 0.28);
+}
+.voice-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 850;
+}
+.voice-panel-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-panel-head small {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.voice-panel .field {
+  margin-bottom: 0;
+}
+.voice-panel .range-row b {
+  width: 52px;
+}
+.rate-edge {
+  font-size: 10px;
+  color: var(--faint);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* ── 공유 링크 박스 ─────────────────────────────────────── */
+.share-box {
+  padding: 11px 12px;
+  border-radius: 14px;
+  background: rgba(52, 211, 153, 0.06);
+  border: 1px solid rgba(52, 211, 153, 0.24);
+}
+.share-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 800;
+  color: #b9f3dc;
+  margin-bottom: 7px;
+}
+.share-row {
+  display: flex;
+  gap: 6px;
+}
+.share-row .input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 9px 10px;
+}
+
+/* ── 내 캐릭터 목록(복제·공유·수정·삭제) ─────────────────── */
+.my-char-item {
+  flex-wrap: wrap;
+}
+.my-char-item .mc-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.my-char-item .mc-name .badge {
+  font-size: 9px;
+  padding: 2px 6px;
+}
+.mc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.mc-actions .mem-icon-btn {
+  padding: 5px 8px;
+  font-size: 10.5px;
+}
+
+/* ── 상세: 외형 슬롯 ────────────────────────────────────── */
+.season-view {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.season-view .badge {
+  font-size: 10.5px;
+}
+
+@media (min-width: 700px) {
+  .account-stats {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .season-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}

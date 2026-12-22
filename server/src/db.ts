@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { DB_PATH } from './config.js';
 
@@ -10,7 +11,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
   display_name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
+  is_guest INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -33,6 +35,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS worlds (
   id TEXT PRIMARY KEY,
@@ -51,6 +55,7 @@ CREATE TABLE IF NOT EXISTS characters (
   id TEXT PRIMARY KEY,
   world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
   owner_id TEXT,
+  share_code TEXT,
   name TEXT NOT NULL,
   age TEXT NOT NULL DEFAULT '',
   gender TEXT NOT NULL DEFAULT '',
@@ -72,6 +77,7 @@ CREATE TABLE IF NOT EXISTS characters (
   image_url TEXT,
   expressions TEXT NOT NULL DEFAULT '[]',
   outfits TEXT NOT NULL DEFAULT '[]',
+  appearance_meta TEXT NOT NULL DEFAULT '{}',
   voice_settings TEXT NOT NULL DEFAULT '{}',
   popularity INTEGER NOT NULL DEFAULT 0,
   recommend_score INTEGER NOT NULL DEFAULT 0,
@@ -81,8 +87,16 @@ CREATE TABLE IF NOT EXISTS characters (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id TEXT NOT NULL,
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, character_id)
+);
+
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'local-user',
   character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
   conversation_id TEXT,
@@ -105,7 +119,8 @@ CREATE INDEX IF NOT EXISTS idx_memories_char_world ON memories(character_id, wor
 CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(type);
 
 CREATE TABLE IF NOT EXISTS emotion_states (
-  character_id TEXT PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL DEFAULT 'local-user',
+  character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   joy INTEGER NOT NULL DEFAULT 0,
   sadness INTEGER NOT NULL DEFAULT 0,
   anger INTEGER NOT NULL DEFAULT 0,
@@ -126,7 +141,8 @@ CREATE TABLE IF NOT EXISTS emotion_states (
   relief INTEGER NOT NULL DEFAULT 0,
   baseline TEXT NOT NULL DEFAULT '{}',
   last_trigger TEXT,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, character_id)
 );
 
 CREATE TABLE IF NOT EXISTS character_relations (
@@ -176,6 +192,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, create
 
 CREATE TABLE IF NOT EXISTS world_events (
   id TEXT PRIMARY KEY,
+  user_id TEXT,
   world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
   character_id TEXT,
   conversation_id TEXT,
@@ -224,10 +241,117 @@ CREATE TABLE IF NOT EXISTS stories (
 
 export function migrate(): void {
   db.exec(SCHEMA_SQL);
+
+  /* ── 기존(1단계) DB 를 2단계 스키마로 비파괴 마이그레이션 ── */
+  addColumnIfMissing('users', 'is_guest', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('characters', 'appearance_meta', "TEXT NOT NULL DEFAULT '{}'");
+  addColumnIfMissing('characters', 'share_code', 'TEXT');
+  addColumnIfMissing('memories', 'user_id', "TEXT NOT NULL DEFAULT 'local-user'");
+  addColumnIfMissing('world_events', 'user_id', 'TEXT');
+  rebuildEmotionStatesIfNeeded();
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id, character_id);
+    CREATE INDEX IF NOT EXISTS idx_emotions_user ON emotion_states(user_id, character_id);
+    CREATE INDEX IF NOT EXISTS idx_events_user ON world_events(user_id, world_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_characters_share ON characters(share_code);
+  `);
+
+  /* 공유 코드가 없는 캐릭터에 8자 코드 발급 */
+  const noCode = db.prepare("SELECT id FROM characters WHERE share_code IS NULL OR share_code = ''").all() as { id: string }[];
+  for (const row of noCode) {
+    db.prepare('UPDATE characters SET share_code = ? WHERE id = ?').run(makeShareCode(), row.id);
+  }
+
+  /* 기존 전역 is_favorite(1) → 사용자별 favorites 테이블로 이관 (local-user 소유) */
+  const legacyFavs = db.prepare('SELECT id, updated_at FROM characters WHERE is_favorite = 1').all() as { id: string; updated_at: string }[];
+  for (const row of legacyFavs) {
+    db.prepare('INSERT OR IGNORE INTO favorites(user_id, character_id, created_at) VALUES (?, ?, ?)').run(
+      'local-user',
+      row.id,
+      row.updated_at ?? new Date().toISOString(),
+    );
+    db.prepare('UPDATE characters SET is_favorite = 0 WHERE id = ?').run(row.id);
+  }
+
   db.prepare(
     `INSERT INTO schema_meta(key, value) VALUES ('version', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(String(SCHEMA_VERSION));
+}
+
+function columnNames(table: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return new Set(rows.map((r) => r.name));
+}
+
+function addColumnIfMissing(table: string, column: string, ddl: string): void {
+  if (!columnNames(table).has(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  }
+}
+
+function rebuildEmotionStatesIfNeeded(): void {
+  if (columnNames('emotion_states').has('user_id')) return;
+  const cols = Object.keys(EMOTION_COLUMNS);
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec('BEGIN');
+    db.exec('ALTER TABLE emotion_states RENAME TO emotion_states_legacy;');
+    db.exec(`
+      CREATE TABLE emotion_states (
+        user_id TEXT NOT NULL DEFAULT 'local-user',
+        character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+        ${cols.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(',\n        ')},
+        baseline TEXT NOT NULL DEFAULT '{}',
+        last_trigger TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, character_id)
+      );
+    `);
+    db.exec(`
+      INSERT INTO emotion_states(user_id, character_id, ${cols.join(', ')}, baseline, last_trigger, updated_at)
+      SELECT 'local-user', character_id, ${cols.join(', ')}, baseline, last_trigger, updated_at
+      FROM emotion_states_legacy;
+    `);
+    db.exec('DROP TABLE emotion_states_legacy;');
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+const EMOTION_COLUMNS: Record<string, true> = {
+  joy: true,
+  sadness: true,
+  anger: true,
+  surprise: true,
+  affection: true,
+  jealousy: true,
+  hurt: true,
+  loneliness: true,
+  anxiety: true,
+  fear: true,
+  excitement: true,
+  pride: true,
+  regret: true,
+  guilt: true,
+  trust: true,
+  disappointment: true,
+  longing: true,
+  relief: true,
+};
+
+const SHARE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export function makeShareCode(): string {
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    out += SHARE_ALPHABET[crypto.randomInt(0, SHARE_ALPHABET.length)];
+  }
+  return out;
 }
 
 export function transaction<T>(fn: () => T): T {

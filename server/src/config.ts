@@ -31,7 +31,10 @@ dotenv.config({ path: path.resolve(SERVER_ROOT, '.env'), quiet: true });
 
 export const PORT = Number(process.env.PORT || 8787);
 export const DB_PATH = process.env.DB_PATH || path.resolve(SERVER_ROOT, 'data', 'roleplay.db');
+export const UPLOADS_DIR = process.env.UPLOADS_DIR || path.resolve(SERVER_ROOT, 'uploads');
 export const LOCAL_USER_ID = 'local-user';
+export const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
+export const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
 
 export function aiConfig() {
   const apiKey = (process.env.AI_API_KEY || '').trim();

@@ -12,6 +12,7 @@ shared/dist/
 
 # local database (SQLite)
 server/data/
+server/uploads/
 *.db
 *.db-wal
 *.db-shm

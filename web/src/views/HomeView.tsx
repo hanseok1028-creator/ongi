@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AIMeta, Character, World } from '@ai-roleplay/shared';
 import { api } from '../api';
 import { CharacterCard } from '../components/CharacterCard';
+import { AccountButton } from '../components/AccountButton';
 import { Portrait } from '../components/Avatar';
 import { IconClose, IconHeart, IconSearch, IconSparkle } from '../components/icons';
 import { cx } from '../utils';
@@ -10,11 +11,12 @@ interface Props {
   aiMeta: AIMeta | null;
   worlds: World[];
   onOpenCharacter: (id: string) => void;
+  onAccountClick: () => void;
 }
 
 type SortKey = 'recommend' | 'popular' | 'recent';
 
-export function HomeView({ aiMeta, worlds, onOpenCharacter }: Props) {
+export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Props) {
   const [world, setWorld] = useState('all');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -40,6 +42,7 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter }: Props) {
         q: debouncedQuery || undefined,
         sort,
         favorite: favoriteOnly || undefined,
+        scope: 'public',
       });
       if (seq === reqSeq.current) setCharacters(res.characters);
     } catch (e) {
@@ -92,6 +95,7 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter }: Props) {
           </div>
         </div>
         <div className="home-top-right">
+          <AccountButton onClick={onAccountClick} />
           <span className={cx('engine-pill', aiMeta?.externalConnected && 'external')} data-testid="engine-pill">
             <span className="dot" />
             {aiMeta ? (aiMeta.externalConnected ? aiMeta.engineLabel : '로컬 메모리 엔진') : '연결 확인 중'}

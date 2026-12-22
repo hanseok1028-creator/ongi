@@ -12,6 +12,45 @@ export function listWorlds(): World[] {
   return rows.map(rowToWorld);
 }
 
+/** 기본 제공 세계관은 모두에게, 커스텀 세계관은 만든 사용자에게만 공개한다. */
+export function worldAccessible(world: World, userId: string): boolean {
+  return world.isBuiltin || world.createdBy === userId;
+}
+
+export function listWorldsFor(userId: string): World[] {
+  const rows = db
+    .prepare('SELECT * FROM worlds WHERE is_builtin = 1 OR created_by = ? ORDER BY is_builtin DESC, rowid ASC')
+    .all(userId) as Record<string, unknown>[];
+  return rows.map(rowToWorld);
+}
+
+/* ── 즐겨찾기 (사용자별) ────────────────────────────────── */
+export function favoriteIdsFor(userId: string): Set<string> {
+  const rows = db.prepare('SELECT character_id FROM favorites WHERE user_id = ?').all(userId) as {
+    character_id: string;
+  }[];
+  return new Set(rows.map((r) => r.character_id));
+}
+
+export function isFavoriteFor(userId: string, characterId: string): boolean {
+  const row = db.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND character_id = ?').get(userId, characterId);
+  return !!row;
+}
+
+export function toggleFavoriteFor(userId: string, characterId: string): boolean {
+  const exists = isFavoriteFor(userId, characterId);
+  if (exists) {
+    db.prepare('DELETE FROM favorites WHERE user_id = ? AND character_id = ?').run(userId, characterId);
+    return false;
+  }
+  db.prepare('INSERT OR IGNORE INTO favorites(user_id, character_id, created_at) VALUES (?, ?, ?)').run(
+    userId,
+    characterId,
+    new Date().toISOString(),
+  );
+  return true;
+}
+
 /* ── 세계 시계 ──────────────────────────────────────────── */
 export function getClock(worldId: string): WorldClock {
   const row = db.prepare('SELECT * FROM world_clock WHERE world_id = ?').get(worldId);
@@ -79,7 +118,15 @@ export function getMessages(conversationId: string, limit = 200): Message[] {
   return rows.map(rowToMessage);
 }
 
-export function getWorldEvents(worldId: string, limit = 40): WorldEvent[] {
+export function getWorldEvents(worldId: string, userId?: string, limit = 40): WorldEvent[] {
+  if (userId) {
+    const rows = db
+      .prepare(
+        'SELECT * FROM world_events WHERE world_id = ? AND (user_id IS NULL OR user_id = ?) ORDER BY occurred_at DESC LIMIT ?',
+      )
+      .all(worldId, userId, limit) as Record<string, unknown>[];
+    return rows.map(rowToEvent);
+  }
   const rows = db
     .prepare('SELECT * FROM world_events WHERE world_id = ? ORDER BY occurred_at DESC LIMIT ?')
     .all(worldId, limit) as Record<string, unknown>[];

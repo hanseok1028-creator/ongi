@@ -13,29 +13,36 @@ import { defaultBaseline, zeroEmotions, type EmotionValues } from '../ai/emotion
 import { extractKeywords } from '../ai/text.js';
 import { nowIso, safeJsonParse, uid } from '../util.js';
 
-export function getEmotionState(characterId: string): EmotionStateRow {
-  const row = db.prepare('SELECT * FROM emotion_states WHERE character_id = ?').get(characterId);
+/* ── 감정 상태: 사용자별 (user_id, character_id) 격리 ─────── */
+export function getEmotionState(userId: string, characterId: string): EmotionStateRow {
+  const row = db.prepare('SELECT * FROM emotion_states WHERE user_id = ? AND character_id = ?').get(userId, characterId);
   if (row) return rowToEmotionState(row as Record<string, unknown>);
-  return resetEmotionState(characterId);
+  return resetEmotionState(userId, characterId);
 }
 
-export function resetEmotionState(characterId: string, baselinePatch?: Partial<Record<EmotionKey, number>>): EmotionStateRow {
-  const existing = db.prepare('SELECT * FROM emotion_states WHERE character_id = ?').get(characterId) as
-    | Record<string, unknown>
-    | undefined;
-  const baseline: Partial<Record<EmotionKey, number>> = baselinePatch ?? (existing ? safeJsonParse(existing.baseline, {}) : {});
+export function resetEmotionState(
+  userId: string,
+  characterId: string,
+  baselinePatch?: Partial<Record<EmotionKey, number>>,
+): EmotionStateRow {
+  const existing = db
+    .prepare('SELECT * FROM emotion_states WHERE user_id = ? AND character_id = ?')
+    .get(userId, characterId) as Record<string, unknown> | undefined;
+  const baseline: Partial<Record<EmotionKey, number>> =
+    baselinePatch ?? (existing ? safeJsonParse(existing.baseline, {}) : {});
   const merged = { ...defaultBaseline(), ...baseline };
   const values = zeroEmotions();
   for (const k of EMOTIONS) values[k] = Math.round(merged[k] ?? 0);
-  db.prepare('DELETE FROM emotion_states WHERE character_id = ?').run(characterId);
+  db.prepare('DELETE FROM emotion_states WHERE user_id = ? AND character_id = ?').run(userId, characterId);
   db.prepare(
-    `INSERT INTO emotion_states(character_id, ${EMOTIONS.join(', ')}, baseline, last_trigger, updated_at)
-     VALUES (?, ${EMOTIONS.map(() => '?').join(', ')}, ?, NULL, ?)`,
-  ).run(characterId, ...EMOTIONS.map((k) => values[k]), JSON.stringify(merged), nowIso());
-  return getEmotionState(characterId);
+    `INSERT INTO emotion_states(user_id, character_id, ${EMOTIONS.join(', ')}, baseline, last_trigger, updated_at)
+     VALUES (?, ?, ${EMOTIONS.map(() => '?').join(', ')}, ?, NULL, ?)`,
+  ).run(userId, characterId, ...EMOTIONS.map((k) => values[k]), JSON.stringify(merged), nowIso());
+  return getEmotionState(userId, characterId);
 }
 
 export function saveEmotionState(
+  userId: string,
   characterId: string,
   values: EmotionValues,
   baseline: Partial<Record<EmotionKey, number>>,
@@ -43,15 +50,25 @@ export function saveEmotionState(
 ): EmotionStateRow {
   db.prepare(
     `UPDATE emotion_states SET ${EMOTIONS.map((k) => `${k} = ?`).join(', ')}, baseline = ?, last_trigger = ?, updated_at = ?
-     WHERE character_id = ?`,
-  ).run(...EMOTIONS.map((k) => Math.round(values[k] ?? 0)), JSON.stringify(baseline), lastTrigger, nowIso(), characterId);
-  return getEmotionState(characterId);
+     WHERE user_id = ? AND character_id = ?`,
+  ).run(
+    ...EMOTIONS.map((k) => Math.round(values[k] ?? 0)),
+    JSON.stringify(baseline),
+    lastTrigger,
+    nowIso(),
+    userId,
+    characterId,
+  );
+  return getEmotionState(userId, characterId);
 }
 
-export function listMemories(characterId: string): Memory[] {
+/* ── 기억: 사용자별(user_id) + 캐릭터별 격리 ──────────────── */
+export function listMemories(characterId: string, userId: string): Memory[] {
   const rows = db
-    .prepare('SELECT * FROM memories WHERE character_id = ? ORDER BY pinned DESC, importance DESC, created_at DESC')
-    .all(characterId) as Record<string, unknown>[];
+    .prepare(
+      'SELECT * FROM memories WHERE user_id = ? AND character_id = ? ORDER BY pinned DESC, importance DESC, created_at DESC',
+    )
+    .all(userId, characterId) as Record<string, unknown>[];
   return rows.map(rowToMemory);
 }
 
@@ -70,6 +87,7 @@ export function countsByType(memories: Memory[]): Record<MemoryType, number> & {
 }
 
 export interface InsertMemoryInput {
+  userId: string;
   characterId: string;
   worldId: string;
   conversationId?: string | null;
@@ -93,11 +111,12 @@ export function insertMemory(input: InsertMemoryInput): Memory {
   const scope = input.accessScope ?? (input.type === 'secret' ? 'secret' : meta.defaultScope);
   db.prepare(
     `INSERT INTO memories(
-      id, character_id, world_id, conversation_id, type, content, keywords, importance, pinned, locked,
+      id, user_id, character_id, world_id, conversation_id, type, content, keywords, importance, pinned, locked,
       access_scope, conflict_flag, source_message_id, created_at, updated_at, last_accessed_at, access_count
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
   ).run(
     id,
+    input.userId,
     input.characterId,
     input.worldId,
     input.conversationId ?? null,
