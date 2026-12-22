@@ -1,12 +1,12 @@
 /**
- * ZETA 3~4단계 백엔드 API 검증 스크립트
+ * 온기(Ongi) 3~4단계 백엔드 API 검증 스크립트
  * 실행: node --experimental-sqlite scripts/test_stage34.mjs [baseUrl] [dbPath]
  * 전제: 테스트용 서버가 실행 중이고 DB_PATH 가 dbPath 와 같아야 한다 (세션 만료 조작용).
  */
 import { DatabaseSync } from 'node:sqlite';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8791';
-const DB_PATH = process.argv[3] || process.env.DB_PATH || '/tmp/zeta-s34.db';
+const DB_PATH = process.argv[3] || process.env.DB_PATH || '/tmp/ongi-s34.db';
 
 let passed = 0;
 const failures = [];
@@ -49,7 +49,7 @@ const TINY_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 async function main() {
-  console.log(`\n=== ZETA 3~4단계 API 테스트 (${BASE}) ===\n`);
+  console.log(`\n=== 온기(Ongi) 3~4단계 API 테스트 (${BASE}) ===\n`);
 
   /* ── 헬스 & 게스트 ── */
   const health = await req('GET', '/health');

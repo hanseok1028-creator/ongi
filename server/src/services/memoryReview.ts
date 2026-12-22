@@ -180,7 +180,7 @@ export function buildMemoryExport(userId: string): MemoryExportPayload {
     characterName: r.character_name ? String(r.character_name) : undefined,
   }));
   return {
-    format: 'zeta-memory-export',
+    format: 'ongi-memory-export',
     version: 1,
     exportedAt: new Date().toISOString(),
     userId,

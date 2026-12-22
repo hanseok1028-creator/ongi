@@ -707,7 +707,7 @@ const VOICE_BY_ARCHETYPE: Record<string, string> = {
 
 export function draftCharacterLocal(description: string, worldSlug?: string): CharacterDraft {
   const desc = description.trim();
-  const seed = hashString(desc || 'zeta');
+  const seed = hashString(desc || 'ongi');
   const detected: string[] = [];
   let slug = worldSlug;
   if (!slug) {

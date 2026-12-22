@@ -69,7 +69,9 @@ import type {
 } from '@ai-roleplay/shared';
 
 const API_BASE = '/api';
-const TOKEN_KEY = 'zeta_auth_token';
+const TOKEN_KEY = 'ongi_auth_token';
+/* 리브랜딩 이전(ZETA) 세션 토큰 호환용 키 — 읽으면 새 키로 이전하고 지운다. */
+const LEGACY_TOKEN_KEY = 'zeta_auth_token';
 
 export class ApiError extends Error {
   status: number;
@@ -97,7 +99,15 @@ export function notifyAuthChanged(reason: 'expired' | 'changed' = 'changed'): vo
 
 export function getToken(): string | null {
   try {
-    return window.localStorage.getItem(TOKEN_KEY);
+    const current = window.localStorage.getItem(TOKEN_KEY);
+    if (current) return current;
+    const legacy = window.localStorage.getItem(LEGACY_TOKEN_KEY);
+    if (legacy) {
+      window.localStorage.setItem(TOKEN_KEY, legacy);
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+      return legacy;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -105,8 +115,13 @@ export function getToken(): string | null {
 
 export function setToken(token: string | null): void {
   try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token);
-    else window.localStorage.removeItem(TOKEN_KEY);
+    if (token) {
+      window.localStorage.setItem(TOKEN_KEY, token);
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } else {
+      window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+    }
   } catch {
     /* localStorage 접근 불가 시 메모리 토큰 없이 게스트로 동작 */
   }

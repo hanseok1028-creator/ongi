@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ZETA 1~2단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드 + 1280x800 PC)
+온기(Ongi) 1~2단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드 + 1280x800 PC)
 전제: 서버가 http://127.0.0.1:8787 에서 web/dist 를 함께 서빙 중이어야 한다.
 실행: python3 scripts/verify.py [base_url]
 """

@@ -229,7 +229,7 @@ function wrap(fn: AsyncHandler) {
 export function ensureLocalUser(): void {
   const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(LOCAL_USER_ID);
   if (!exists) {
-    const salt = 'zeta-local-salt';
+    const salt = 'ongi-local-salt';
     db.prepare(
       `INSERT INTO users(id, username, display_name, password_hash, password_salt, is_guest, created_at)
        VALUES (?, ?, ?, ?, ?, 1, ?)`,
@@ -1502,7 +1502,7 @@ api.get('/memories/export', (req, res) => {
   const payload: MemoryExportPayload = buildMemoryExport(userId);
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename="zeta-memories-${new Date().toISOString().slice(0, 10)}.json"`,
+    `attachment; filename="ongi-memories-${new Date().toISOString().slice(0, 10)}.json"`,
   );
   return res.json(payload);
 });
@@ -2031,7 +2031,7 @@ api.get('/backup', (req, res) => {
     exportedAt: nowIso(),
     data: data as unknown as BackupPayload['data'],
   };
-  res.setHeader('Content-Disposition', `attachment; filename="zeta-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.setHeader('Content-Disposition', `attachment; filename="ongi-backup-${new Date().toISOString().slice(0, 10)}.json"`);
   return res.json(payload);
 });
 
@@ -2042,7 +2042,7 @@ api.post('/backup/restore', (req, res) => {
   }
   const body = (req.body ?? {}) as Partial<BackupPayload> & { data?: Record<string, unknown> };
   if (body.format !== 'ai-roleplay-backup' || !body.data || typeof body.data !== 'object') {
-    return res.status(400).json({ error: 'ZETA 백업 JSON 파일이 아닙니다. (format: ai-roleplay-backup 필요)' });
+    return res.status(400).json({ error: '온기 백업 JSON 파일이 아닙니다. (format: ai-roleplay-backup 필요)' });
   }
   const data = body.data as Record<string, unknown>;
   if (!Array.isArray(data.worlds) || !Array.isArray(data.characters)) {

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ══════════════════════════════════════════════════════════════════
-# ZETA — AI 캐릭터 · 자유 역할극 플랫폼 (멀티스테이지 Dockerfile)
+# 온기(Ongi) — AI 캐릭터 · 자유 역할극 플랫폼 (멀티스테이지 Dockerfile)
 #   1) build  : shared/server/web 의존성 설치 + TypeScript/Vite 프로덕션 빌드
 #   2) runtime: 프로덕션 의존성만 담은 경량 이미지 (web/dist 정적 서빙 + API + SQLite)
 # · SQLite DB·업로드 파일은 /data 볼륨에 저장해야 재배포에도 보존됩니다.

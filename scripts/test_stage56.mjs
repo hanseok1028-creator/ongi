@@ -1,12 +1,12 @@
 /**
- * ZETA 5~6단계 백엔드 API 검증 스크립트
+ * 온기(Ongi) 5~6단계 백엔드 API 검증 스크립트
  * 실행: node --experimental-sqlite scripts/test_stage56.mjs [baseUrl] [dbPath]
  * 전제: 테스트용 서버가 실행 중이고 DB_PATH 가 dbPath 와 같아야 한다 (승격 규칙 검증용 DB 조작).
  */
 import { DatabaseSync } from 'node:sqlite';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8792';
-const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/zeta-s56.db';
+const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/ongi-s56.db';
 
 let passed = 0;
 const failures = [];
@@ -51,7 +51,7 @@ function kstDateKey(iso) {
 }
 
 async function main() {
-  console.log(`\n=== ZETA 5~6단계 API 테스트 (${BASE}) ===\n`);
+  console.log(`\n=== 온기(Ongi) 5~6단계 API 테스트 (${BASE}) ===\n`);
 
   const health = await req('GET', '/health');
   check('GET /health 200 · 로컬 엔진', health.status === 200 && health.data.ok === true && health.data.engine.engine === 'local');
@@ -457,7 +457,7 @@ async function main() {
   check(
     '기억 내보내기 A: JSON · 본인 userId 기억만 · B 기억 미포함',
     exportA.status === 200 &&
-      exportA.data.format === 'zeta-memory-export' &&
+      exportA.data.format === 'ongi-memory-export' &&
       exportA.data.memories.length >= 5 &&
       exportA.data.memories.every((m) => m.userId === idA) &&
       !exportA.data.memories.some((m) => m.id === addMemB.data.id),

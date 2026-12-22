@@ -145,7 +145,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `zeta-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `ongi-backup-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -232,7 +232,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
   const installPWA = async () => {
     const outcome = await promptInstall();
     if (outcome === 'accepted') {
-      flash('📱 홈 화면에 ZETA 앱을 설치했어요');
+      flash('📱 홈 화면에 온기 앱을 설치했어요');
       void refreshPWAState();
     } else if (outcome === 'dismissed') {
       flash('앱 설치를 취소했어요. 언제든 다시 설치할 수 있어요.');
@@ -336,7 +336,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<BackupPayload>;
       if (parsed.format !== 'ai-roleplay-backup' || !parsed.data) {
-        throw new Error('ZETA 백업 JSON 파일이 아닙니다. (format: ai-roleplay-backup 필요)');
+        throw new Error('온기 백업 JSON 파일이 아닙니다. (format: ai-roleplay-backup 필요)');
       }
       const d = parsed.data as unknown as Record<string, unknown[]>;
       const summary = Object.entries(d)
@@ -1127,7 +1127,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
       </div>
 
       <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--faint)', marginTop: 22, lineHeight: 1.7 }}>
-        ZETA v0.4.0 · 9단계 스토리 분기·멀티 엔딩·감정 음성 + 10단계 엔진/토큰 대시보드 + 11단계 안전·신고·차단 + 12단계 PWA·배포 패키지
+        온기 v0.4.0 · 9단계 스토리 분기·멀티 엔딩·감정 음성 + 10단계 엔진/토큰 대시보드 + 11단계 안전·신고·차단 + 12단계 PWA·배포 패키지
         <br />
         아키텍처 문서: docs/ARCHITECTURE.md · 배포: docs/DEPLOYMENT.md · 데이터: server/data/roleplay.db (SQLite)
       </div>

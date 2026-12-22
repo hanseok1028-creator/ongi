@@ -1,5 +1,5 @@
 /**
- * ZETA 7~8단계 백엔드 API 검증 스크립트
+ * 온기(Ongi) 7~8단계 백엔드 API 검증 스크립트
  * 실행: node --experimental-sqlite scripts/test_stage78.mjs [baseUrl] [dbPath]
  * 검증 범위:
  *   7단계 — 관계 동적 갱신(칭찬/험담/약속), 직접 편집(시드 보호 + 사용자 오버라이드), 관계 배지/로그,
@@ -9,7 +9,7 @@
  *   공통   — 사용자 A/B 격리, 백업 포함 범위
  */
 const BASE = process.argv[2] || 'http://127.0.0.1:8793';
-const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/zeta-s78.db';
+const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/ongi-s78.db';
 
 let passed = 0;
 const failures = [];
@@ -48,7 +48,7 @@ const userB = `stage7b_${rand}`;
 const password = 'secret123';
 
 async function main() {
-  console.log(`\n=== ZETA 7~8단계 API 테스트 (${BASE}) ===\n`);
+  console.log(`\n=== 온기(Ongi) 7~8단계 API 테스트 (${BASE}) ===\n`);
 
   const health = await req('GET', '/health');
   check('GET /health 200 · 로컬 엔진', health.status === 200 && health.data.ok === true && health.data.engine.engine === 'local');

@@ -364,9 +364,9 @@ export default function App() {
         <aside className="sidebar">
           <div className="side-logo">
             <div className="logo">
-              <div className="logo-mark">Z</div>
+              <div className="logo-mark">온</div>
               <div className="logo-text">
-                <span className="logo-name">ZETA</span>
+                <span className="logo-name">온기</span>
                 <span className="logo-sub">AI 캐릭터 · 자유 역할극</span>
               </div>
             </div>

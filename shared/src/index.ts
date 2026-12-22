@@ -739,7 +739,7 @@ export interface MemoryTimelineResponse {
 }
 
 export interface MemoryExportPayload {
-  format: 'zeta-memory-export';
+  format: 'ongi-memory-export';
   version: 1;
   exportedAt: string;
   userId: string;
@@ -2000,5 +2000,5 @@ export interface SafetySummaryResponse {
   checkedAt: string;
 }
 
-export const APP_NAME = 'ZETA';
+export const APP_NAME = '온기';
 export const APP_TAGLINE = 'AI 캐릭터 · 자유 역할극';

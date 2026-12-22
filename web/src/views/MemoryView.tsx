@@ -271,7 +271,7 @@ export function MemoryView({ initialCharacterId, onBack, onOpenCharacter, onOpen
     try {
       const blob = await api.downloadMemoriesExport();
       const stamp = new Date().toISOString().slice(0, 10);
-      triggerBlobDownload(blob, `zeta-memories-${stamp}.json`);
+      triggerBlobDownload(blob, `ongi-memories-${stamp}.json`);
       flash(`💾 내 기억 ${allMemories.length}개를 JSON으로 내보냈어요`);
     } catch (e) {
       flash((e as Error).message);

@@ -1,8 +1,8 @@
-/* ZETA PWA 서비스 워커 — 오프라인 앱 셸 캐시
+/* 온기(Ongi) PWA 서비스 워커 — 오프라인 앱 셸 캐시
  * · 앱 셸(HTML·아이콘·manifest·빌드 정적 자산)을 캐시해 오프라인에서도 셸이 열리게 한다.
  * · /api/* (동적 데이터·인증)와 /uploads/* (사용자 업로드)는 절대 캐시하지 않는다.
  */
-const CACHE_VERSION = 'zeta-shell-v5-1';
+const CACHE_VERSION = 'ongi-v1';
 const PRECACHE = [
   '/',
   '/index.html',

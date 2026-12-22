@@ -78,11 +78,21 @@ interface StreamState {
   content: string;
 }
 
-const TYPING_KEY = 'zeta_typing_effect';
+const TYPING_KEY = 'ongi_typing_effect';
+/* 리브랜딩 이전(ZETA) 설정 호환용 키 — 읽으면 새 키로 이전하고 지운다. */
+const LEGACY_TYPING_KEY = 'zeta_typing_effect';
 
 function readTypingPref(): boolean {
   try {
-    return window.localStorage.getItem(TYPING_KEY) !== 'off';
+    const current = window.localStorage.getItem(TYPING_KEY);
+    if (current !== null) return current !== 'off';
+    const legacy = window.localStorage.getItem(LEGACY_TYPING_KEY);
+    if (legacy !== null) {
+      window.localStorage.setItem(TYPING_KEY, legacy);
+      window.localStorage.removeItem(LEGACY_TYPING_KEY);
+      return legacy !== 'off';
+    }
+    return true;
   } catch {
     return true;
   }
@@ -548,6 +558,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
       const next = !v;
       try {
         window.localStorage.setItem(TYPING_KEY, next ? 'on' : 'off');
+        window.localStorage.removeItem(LEGACY_TYPING_KEY);
       } catch {
         /* ignore */
       }

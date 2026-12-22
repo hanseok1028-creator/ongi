@@ -85,9 +85,9 @@ export function AuthModal({ initialMode = 'login', message, onClose, onSuccess }
         </button>
 
         <div className="auth-hero">
-          <div className="logo-mark auth-logo">Z</div>
+          <div className="logo-mark auth-logo">온</div>
           <div>
-            <h2 className="auth-title">{mode === 'login' ? '다시 오신 걸 환영해요' : 'ZETA 계정 만들기'}</h2>
+            <h2 className="auth-title">{mode === 'login' ? '다시 오신 걸 환영해요' : '온기 계정 만들기'}</h2>
             <p className="auth-sub">계정별로 대화·기억·즐겨찾기·비공개 캐릭터가 안전하게 분리 저장됩니다.</p>
           </div>
         </div>

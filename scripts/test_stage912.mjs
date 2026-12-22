@@ -1,5 +1,5 @@
 /**
- * ZETA 9~12단계 백엔드 API 검증 스크립트
+ * 온기(Ongi) 9~12단계 백엔드 API 검증 스크립트
  * 실행: node --experimental-sqlite scripts/test_stage912.mjs [baseUrl] [dbPath]
  * 검증 범위:
  *   9단계 — 스토리 모드 챕터 진행/진행률·분기 선택지(감정·관계·기억 반영)·멀티 엔딩 4종 판정/컬렉션/재도전·계정별 분리,
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8793';
-const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/zeta-s912.db';
+const DB_PATH = process.argv[3] || process.env.DB_PATH || '/workspace/ai-roleplay/.tmp-test/ongi-s912.db';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 let passed = 0;
@@ -66,8 +66,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 별도 서버를 실제 비밀 키와 함께 띄워 응답에 키 값이 절대 없는지 확인한다. */
 async function checkSecretKeyNotLeaked() {
   const port = 8799;
-  const dbFile = path.join(ROOT, '.tmp-test', `zeta-keyleak-${rand}.db`);
-  const secret = `sk-zetatest-SECRET-${rand}-9f8e7d6c5b4a`;
+  const dbFile = path.join(ROOT, '.tmp-test', `ongi-keyleak-${rand}.db`);
+  const secret = `sk-ongitest-SECRET-${rand}-9f8e7d6c5b4a`;
   for (const ext of ['', '-wal', '-shm']) {
     try {
       fs.rmSync(dbFile + ext, { force: true });
@@ -132,7 +132,7 @@ async function checkSecretKeyNotLeaked() {
     );
     check(
       '별도 서버: engine-status 응답에 실제 키 값 미포함',
-      !st.raw.includes(secret) && !JSON.stringify(st.data).includes('SECRET') && !st.raw.includes('sk-zetatest'),
+      !st.raw.includes(secret) && !JSON.stringify(st.data).includes('SECRET') && !st.raw.includes('sk-ongitest'),
     );
     check('별도 서버: /api/meta · /api/health 에도 키 값 미포함', !meta.raw.includes(secret) && !health.raw.includes(secret));
     check(
@@ -146,7 +146,7 @@ async function checkSecretKeyNotLeaked() {
 }
 
 async function main() {
-  console.log(`\n=== ZETA 9~12단계 API 테스트 (${BASE}) ===\n`);
+  console.log(`\n=== 온기(Ongi) 9~12단계 API 테스트 (${BASE}) ===\n`);
 
   const health = await req('GET', '/health');
   check('GET /health 200 · 로컬 엔진', health.status === 200 && health.data.ok === true && health.data.engine.engine === 'local');

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ZETA 7~8단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
+온기(Ongi) 7~8단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
 검증 항목:
   1) 1:1 대화에서 다른 캐릭터 칭찬 → 관계 변화 칩(서윤→도현) + 비밀 차단/공개("비밀이 드러났어요!")
   2) 더보기 관계 패널: 관계 그래프·카드·배지·직접 편집(오버라이드·시드 보호)·Secret Gate 뷰어 전환/차단 마스킹/공개 로그
@@ -75,7 +75,7 @@ def stitch(paths, out_path):
 
 def main():
     username = "play78_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
-    password = "zetaplay123"
+    password = "ongipaly123"
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -148,7 +148,7 @@ def main():
         )
 
         page.goto(BASE, wait_until="networkidle")
-        page.evaluate("(t) => window.localStorage.setItem('zeta_auth_token', t)", token)
+        page.evaluate("(t) => window.localStorage.setItem('ongi_auth_token', t)", token)
         page.reload(wait_until="networkidle")
         wait_home(page)
         log(f"새 계정 @{username} 로그인 · 멤버별 기억/비밀 준비 완료")

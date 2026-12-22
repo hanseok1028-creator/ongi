@@ -1,4 +1,4 @@
-# ZETA 배포 가이드 (로컬 · Docker · Render · Fly.io · Railway)
+# 온기(Ongi) 배포 가이드 (로컬 · Docker · Render · Fly.io · Railway)
 
 > 대상: `ai-roleplay` (Express 5 API + SQLite `node:sqlite` + React/Vite 정적 프론트 + PWA)
 > 단일 서버(`server/dist/index.js`)가 `/api` API와 `web/dist` 정적 파일(앱 셸·manifest·서비스 워커·아이콘)을 함께 서빙합니다.
@@ -71,19 +71,19 @@ npm start
 
 ```bash
 # 이미지 빌드
-docker build -t zeta-ai-roleplay .
+docker build -t ongi-ai-roleplay .
 
 # 실행 (SQLite·업로드를 /data 볼륨에 영구 저장)
-docker run -d --name zeta \
+docker run -d --name ongi \
   -p 8787:8787 \
-  -v zeta-data:/data \
+  -v ongi-data:/data \
   -e TZ=Asia/Seoul \
   --env-file .env \
-  zeta-ai-roleplay
+  ongi-ai-roleplay
 
 # 상태 확인
 curl http://127.0.0.1:8787/api/health
-docker logs -f zeta
+docker logs -f ongi
 ```
 
 - **멀티스테이지 구조**: `build`(전체 의존성 + `npm run build`) → `runtime`(프로덕션 의존성만 + `shared/dist` · `server/dist` · `web/dist`).
@@ -117,7 +117,7 @@ Render Web Service(또는 Docker)로 배포할 수 있습니다.
 `fly.toml` 예시:
 
 ```toml
-app = "zeta-roleplay"
+app = "ongi-roleplay"
 primary_region = "nrt"
 
 [build]
@@ -143,13 +143,13 @@ primary_region = "nrt"
   path = "/api/health"
 
 [[mounts]]
-  source = "zeta_data"
+  source = "ongi_data"
   destination = "/data"
 ```
 
 ```bash
 fly launch --no-deploy          # fly.toml 생성/확인
-fly volumes create zeta_data --size 1 --region nrt
+fly volumes create ongi_data --size 1 --region nrt
 fly secrets set AI_PROVIDER=openai AI_API_KEY=sk-...   # 선택 (없으면 로컬 엔진)
 fly deploy
 ```
@@ -189,9 +189,9 @@ fly deploy
 sqlite3 /data/roleplay.db ".backup '/data/backup-$(date +%F).db'"
 
 # 또는 서버를 잠시 멈추고 파일 복사 (WAL/SHM 포함)
-docker stop zeta
-docker cp zeta:/data/roleplay.db ./roleplay-$(date +%F).db
-docker start zeta
+docker stop ongi
+docker cp ongi:/data/roleplay.db ./roleplay-$(date +%F).db
+docker start ongi
 ```
 - 복원은 서버 중지 후 `roleplay.db` (+ `-wal`, `-shm` 제거) 교체 → 재기동.
 - 정기 백업 예: Render/Fly/Railway 스케줄 작업 또는 호스트 cron 에서 위 명령 실행.

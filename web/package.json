@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ZETA 프론트엔드 (React 19 + TypeScript + Vite, 모바일 우선 다크모드)",
+  "description": "온기(Ongi) 프론트엔드 (React 19 + TypeScript + Vite, 모바일 우선 다크모드)",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",

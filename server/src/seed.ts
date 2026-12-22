@@ -450,7 +450,7 @@ export function seedAll(): void {
 
   transaction(() => {
     /* 1. 기본 로컬 사용자 (3단계 로그인 대비: scrypt 해시 + 세션 구조) */
-    const salt = 'zeta-local-salt';
+    const salt = 'ongi-local-salt';
     db.prepare(
       `INSERT OR IGNORE INTO users(id, username, display_name, password_hash, password_salt, is_guest, created_at)
        VALUES (?, ?, ?, ?, ?, 1, ?)`,

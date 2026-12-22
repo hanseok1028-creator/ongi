@@ -1,10 +1,10 @@
-# ZETA — AI 캐릭터 대화 · 자유 역할극 플랫폼
+# 온기(Ongi) — AI 캐릭터 대화 · 자유 역할극 플랫폼
 
 > 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)** + **9단계(음성·표정 연동 · 스토리 분기·멀티 엔딩)** + **10단계(외부 AI 연결 대시보드 · 토큰/비용 관리)** + **11단계(안전·모더레이션 · 공유/신고/차단)** + **12단계(PWA · 모바일 최종 마감 · 배포 패키지)** — **1~12단계 전체 구현 완료**
 > 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite + PWA)
 > 배포 가이드: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** (로컬·Docker·Render·Fly.io·Railway·환경변수·DB 백업)
 
-![홈 다크모드](screenshots/01-home-dark.png)
+![온기 홈 다크모드](screenshots/18-ongi-home.png)
 
 ## 빠른 시작
 
@@ -19,8 +19,8 @@ npm run build
 npm start              # → http://127.0.0.1:8787
 
 # Docker (멀티스테이지 · /data 볼륨에 SQLite·업로드 영구 저장)
-docker build -t zeta-ai-roleplay .
-docker run -d -p 8787:8787 -v zeta-data:/data --env-file .env zeta-ai-roleplay
+docker build -t ongi-ai-roleplay .
+docker run -d -p 8787:8787 -v ongi-data:/data --env-file .env ongi-ai-roleplay
 
 # 그 밖에
 npm run typecheck      # shared · server · web 타입체크
@@ -30,12 +30,13 @@ python3 scripts/verify_stage34.py    # 3~4단계 브라우저 검증 (인증·�
 python3 scripts/verify_stage56.py    # 5~6단계 브라우저 검증 (모드·감정 뱃지·재응답·요약·타임라인·충돌 해결)
 python3 scripts/verify_stage78.py    # 7~8단계 브라우저 검증 (관계 그래프·비밀 게이트·자율 사건 배너·단체 대화)
 python3 scripts/verify_stage912.py   # 9~12단계 브라우저 검증 (스토리 분기·엔딩 → 엔진/토큰 대시보드 → 안전·신고·차단 → PWA)
+python3 scripts/verify_ongi.py       # 온기(Ongi) 리브랜딩 브라우저 검증 (홈·모달·manifest/아이콘·SW·localStorage 마이그레이션)
 # 백엔드 API 격리 테스트 (테스트용 서버를 따로 띄워 실행)
-#   PORT=8791 DB_PATH=/tmp/zeta.db node --experimental-sqlite server/dist/index.js &
-#   node --experimental-sqlite scripts/test_stage34.mjs http://127.0.0.1:8791 /tmp/zeta.db
-#   node --experimental-sqlite scripts/test_stage56.mjs http://127.0.0.1:8791 /tmp/zeta.db
-#   node --experimental-sqlite scripts/test_stage78.mjs http://127.0.0.1:8791 /tmp/zeta.db
-#   node --experimental-sqlite scripts/test_stage912.mjs http://127.0.0.1:8791 /tmp/zeta.db
+#   PORT=8791 DB_PATH=/tmp/ongi.db node --experimental-sqlite server/dist/index.js &
+#   node --experimental-sqlite scripts/test_stage34.mjs http://127.0.0.1:8791 /tmp/ongi.db
+#   node --experimental-sqlite scripts/test_stage56.mjs http://127.0.0.1:8791 /tmp/ongi.db
+#   node --experimental-sqlite scripts/test_stage78.mjs http://127.0.0.1:8791 /tmp/ongi.db
+#   node --experimental-sqlite scripts/test_stage912.mjs http://127.0.0.1:8791 /tmp/ongi.db
 ```
 
 첫 실행 시 SQLite(`server/data/roleplay.db`)에 자동 시드된다: 세계관 10종, 샘플 캐릭터 6명(학원물 2 · 판타지 2 · 로맨스 1 · SF 1), 7종 기억 42개, 18종 감정, 캐릭터 간 관계, 일정, 스토리 아크, 대화 2개(미접속 선제 연락 배지 포함).
@@ -119,6 +120,7 @@ AI_MODEL=gpt-4.1-mini
 | ![관계·비밀](screenshots/12-relations-secrets.png) 관계 그래프·비밀 접근 제어 (7단계) | ![자율 사건](screenshots/13-offline-events.png) 부재 중 일어난 일 배너 (8단계) |
 | ![단체 대화](screenshots/14-group-chat.png) 같은 세계관 단체 대화 (8단계) | ![스토리·엔딩](screenshots/15-story-branch-ending.png) 스토리 챕터/분기/엔딩 카드 (9단계) |
 | ![엔진·토큰](screenshots/16-engine-usage-dashboard.png) AI 엔진·토큰 대시보드 (10단계) | ![안전·PWA](screenshots/17-safety-pwa-more.png) 안전/신고/차단 + PWA 설치 카드 (11~12단계) |
+| ![온기 홈](screenshots/18-ongi-home.png) 온기 리브랜딩 홈 | ![온기 로그인](screenshots/19-ongi-auth.png) 온기 계정 만들기 모달 |
 
 추가: `03b-memory-extracted-drawer.png`, `03c-memory-used-drawer.png`, `02b-character-emotions.png`.
 
@@ -131,8 +133,8 @@ shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · �
 server/   Express 5 + TypeScript + node:sqlite (routes · services/story·usage·safety·chat·relations·secrets·autonomous·groups · ai · seed · db · uploads/)
 web/      React 19 + TypeScript + Vite + PWA (views · components · pwa.ts · auth.tsx · styles.css · public/characters · public/icons · public/manifest.webmanifest · public/sw.js)
 docs/     ARCHITECTURE.md · DEPLOYMENT.md
-scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · verify_stage912.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs · test_stage912.mjs
-screenshots/  (01~17)
+scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · verify_stage912.py · verify_ongi.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs · test_stage912.mjs
+screenshots/  (01~19)
 Dockerfile · .dockerignore · .env.example
 ```
 

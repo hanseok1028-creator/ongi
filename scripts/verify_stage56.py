@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ZETA 5~6단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
+온기(Ongi) 5~6단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
 검증 항목: 대화 모드 전환 · 리치 렌더링(행동/대사/속마음) · 감정 델타 뱃지 · 응답 길이/말투 토글 ·
             SSE 타이핑 효과 · 재응답 · 지금 요약하기 · 기억 타임라인 · 원본 대화 점프 ·
             기억 충돌 검토/해결 · 콘솔/페이지 에러 0
@@ -59,7 +59,7 @@ def wait_reply_count(page, n: int, timeout: int = 20000):
 
 def main():
     username = "play56_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
-    password = "zetaplay123"
+    password = "ongipaly123"
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -86,7 +86,7 @@ def main():
         assert reg.ok, f"회원가입 API 실패: {reg.status}"
         token = reg.json()["token"]
         page.goto(BASE, wait_until="networkidle")
-        page.evaluate("(t) => window.localStorage.setItem('zeta_auth_token', t)", token)
+        page.evaluate("(t) => window.localStorage.setItem('ongi_auth_token', t)", token)
         page.reload(wait_until="networkidle")
         wait_home(page)
         log(f"새 계정 @{username} 로그인 상태로 홈 로드")

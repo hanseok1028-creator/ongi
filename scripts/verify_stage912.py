@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ZETA 9~12단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
+온기(Ongi) 9~12단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
 검증 항목:
   1) 스토리 모드: 상단 챕터·진행률 바·목표 힌트·분기 선택지 → 선택 시 진행률/관계 칩/감정 음성 메타 반영
      → 3장 완료 시 엔딩 기록 카드(트루 엔딩) · 컬렉션 1/4 → 다시 도전(1장 0%)
@@ -97,7 +97,7 @@ def scroll_to_testid(page, testid: str, offset: int = 8):
 
 def main():
     username = "play912_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
-    password = "zetaplay123"
+    password = "ongipaly123"
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -125,7 +125,7 @@ def main():
         token = reg.json()["token"]
 
         page.goto(BASE, wait_until="networkidle")
-        page.evaluate("(t) => window.localStorage.setItem('zeta_auth_token', t)", token)
+        page.evaluate("(t) => window.localStorage.setItem('ongi_auth_token', t)", token)
         page.reload(wait_until="networkidle")
         wait_home(page)
         log(f"새 계정 @{username} 로그인 완료")

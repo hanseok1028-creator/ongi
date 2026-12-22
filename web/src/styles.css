@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════
-   ZETA — 모바일 우선 다크모드 디자인 시스템
+   온기(Ongi) — 모바일 우선 다크모드 디자인 시스템
    ══════════════════════════════════════════════════════════ */
 :root {
   --bg: #07070b;
@@ -152,7 +152,7 @@ a {
   color: var(--text);
 }
 .bottom-nav button.active svg {
-  stroke: url(#zeta-grad);
+  stroke: url(#ongi-grad);
   color: var(--violet-2);
   filter: drop-shadow(0 0 8px rgba(167, 139, 250, 0.55));
 }
@@ -356,8 +356,8 @@ a {
   place-items: center;
   color: #fff;
   font-weight: 900;
-  font-size: 18px;
-  letter-spacing: -0.04em;
+  font-size: 20px;
+  letter-spacing: -0.05em;
   box-shadow: 0 8px 24px rgba(139, 92, 246, 0.42);
   position: relative;
   overflow: hidden;
@@ -2944,7 +2944,7 @@ button.meta-chip:hover {
 }
 
 /* ══════════════════════════════════════════════════════════
-   ZETA 3~4단계 — 인증 모달 · 계정 카드 · 캐릭터 스튜디오
+   온기(Ongi) 3~4단계 — 인증 모달 · 계정 카드 · 캐릭터 스튜디오
    ══════════════════════════════════════════════════════════ */
 
 /* ── 헤더/사이드바 계정 버튼 ─────────────────────────────── */
@@ -3074,7 +3074,7 @@ button.meta-chip:hover {
 .auth-logo {
   width: 44px;
   height: 44px;
-  font-size: 20px;
+  font-size: 23px;
   border-radius: 15px;
   flex-shrink: 0;
 }

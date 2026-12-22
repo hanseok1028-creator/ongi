@@ -2,7 +2,7 @@
   "name": "ai-roleplay",
   "version": "0.1.0",
   "private": true,
-  "description": "ZETA 스타일 AI 캐릭터 대화 · 자유 역할극 플랫폼 (모노레포: shared / server / web)",
+  "description": "온기(Ongi) — AI 캐릭터 대화 · 자유 역할극 플랫폼 (모노레포: shared / server / web)",
   "workspaces": [
     "shared",
     "server",

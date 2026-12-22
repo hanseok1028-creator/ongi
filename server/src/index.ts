@@ -41,7 +41,7 @@ if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
   });
 } else {
   app.get('/', (_req, res) => {
-    res.type('text/plain').send('ZETA API 서버 실행 중. 프론트엔드는 web/ 에서 npm run dev 로 실행하세요.');
+    res.type('text/plain').send('온기(Ongi) API 서버 실행 중. 프론트엔드는 web/ 에서 npm run dev 로 실행하세요.');
   });
 }
 
@@ -52,7 +52,7 @@ app.use((_req, res) => {
 const meta = getAIMeta();
 app.listen(PORT, () => {
   console.log('──────────────────────────────────────────────');
-  console.log(' ZETA — AI 캐릭터 · 자유 역할극 플랫폼 서버');
+  console.log(' 온기(Ongi) — AI 캐릭터 · 자유 역할극 플랫폼 서버');
   console.log(` • 주소: http://localhost:${PORT}`);
   console.log(` • DB: ${DB_PATH}`);
   console.log(` • 시드: ${seeded ? '새로 생성됨' : '기존 데이터 사용'}`);

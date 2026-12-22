@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ZETA 3~4단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
+온기(Ongi) 3~4단계 실제 브라우저 검증 (Playwright · 390x844 모바일 다크모드)
 전제: 서버가 BASE 에서 web/dist 를 함께 서빙 중이어야 한다.
 실행: python3 scripts/verify_stage34.py [base_url]
 """
@@ -98,7 +98,7 @@ def fill_character_form(page, name, tagline):
 
 def main():
     username = "play_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
-    password = "zetaplay123"
+    password = "ongipaly123"
     nickname = "한석테스터"
     char_name = "별빛 기록관 리아"
     tagline_v1 = "우주정거장의 모든 기억을 기록하는 사서"
@@ -153,7 +153,7 @@ def main():
             arg=nickname,
             timeout=8000,
         )
-        token = page.evaluate("() => window.localStorage.getItem('zeta_auth_token')")
+        token = page.evaluate("() => window.localStorage.getItem('ongi_auth_token')")
         assert token and len(token) > 20, "회원가입 후 localStorage 토큰이 저장되어야 합니다"
         log(f"회원가입 완료 · @{username} · 토큰 localStorage 유지 확인")
 
@@ -393,7 +393,7 @@ def main():
         page.click('[data-testid="account-logout"]')
         wait_home(page)
         assert "게스트" in page.locator('[data-testid="header-account"]').inner_text()
-        assert page.evaluate("() => window.localStorage.getItem('zeta_auth_token')") is None
+        assert page.evaluate("() => window.localStorage.getItem('ongi_auth_token')") is None
         log("로그아웃 → 토큰 삭제 · 게스트 전환 확인")
 
         page.click('[data-testid="nav-create"]')

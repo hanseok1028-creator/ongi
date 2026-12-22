@@ -89,9 +89,9 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Pr
     <div className="page page-with-nav" data-testid="home-view">
       <header className="home-top home-view-top">
         <div className="logo">
-          <div className="logo-mark">Z</div>
+          <div className="logo-mark">온</div>
           <div className="logo-text">
-            <span className="logo-name">ZETA</span>
+            <span className="logo-name">온기</span>
             <span className="logo-sub">AI 캐릭터 · 자유 역할극</span>
           </div>
         </div>

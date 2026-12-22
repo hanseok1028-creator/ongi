@@ -1,4 +1,4 @@
-# ZETA — AI 캐릭터 대화 · 자유 역할극 플랫폼 아키텍처 (1단계 설계 + 2단계 구현 기준)
+# 온기(Ongi) — AI 캐릭터 대화 · 자유 역할극 플랫폼 아키텍처 (1단계 설계 + 2단계 구현 기준)
 
 > 버전 0.1.0 · 최종 갱신 2026-12-22
 > 이 문서는 1단계(전체 구조 설계)·2단계(모바일 우선 다크모드 메인 UI)·핵심 백엔드·DB 골격의 실제 구현을 기준으로 작성되었다.
@@ -451,7 +451,7 @@ ai-roleplay/
 - `ai/summarizer.ts` + `services/summaryService.ts`: 12메시지마다 자동 또는 수동 요약 → `conversation_summaries` 저장 + `대화 요약`(long_term), `사건`·`약속`(event), `관계 변화`(relation), `핵심 사실`(person) 기억으로 압축 저장. 외부 LLM 은 `buildSummaryPrompt` 로 같은 구조의 요약을 요청하고 실패 시 로컬 요약기로 폴백한다.
 - 충돌 해결: `GET /api/memories/conflicts`, `POST /api/memories/conflicts/:id/resolve` (`keep_old`: 새 기억 삭제 / `replace`: 기존 삭제 / `merge`: 두 내용·키워드·중요도 병합). 잠긴 기억은 삭제·교체가 409로 차단된다.
 - 타임라인: `GET /api/memories/timeline?characterId=` — KST 날짜 그룹, 기억 + 대화 요약 항목, `sourceMessageId`·`conversationId` 로 원본 대화 점프.
-- 내보내기: `GET /api/memories/export` — 현재 사용자 소유 기억만 `zeta-memory-export` JSON 으로 반환.
+- 내보내기: `GET /api/memories/export` — 현재 사용자 소유 기억만 `ongi-memory-export` JSON 으로 반환.
 - 단기→장기 승격: `shouldPromoteShortTerm` — 잠금 기억 제외, 1일 이상 + (중요도 45 이상 OR 접근 2회 이상 OR 2일 이상+중요도 35 이상+접근 1회), 승격 시 중요도 +5.
 
 ---
@@ -501,7 +501,7 @@ ai-roleplay/
 - `safety_logs` · `safety_settings` · `safety_setting_history` — 안전 필터 차단 로그(카테고리·민감도·매칭 키워드·발췌)와 사용자별 필터 ON/OFF·민감도(low/medium/high) 설정 및 변경 이력.
 - `reports` — 캐릭터 신고(`user_id, character_id, reason, detail, status, created_at`).
 - `blocked_characters` — 사용자별 차단 목록(`user_id + character_id PK`).
-- 기존 v4 DB 사본(.tmp-test/zeta-s78-final.db)으로 v5 자동 마이그레이션 검증: `schema_meta.version=5`, 기존 worlds/characters/memories/conversations/stories/relations 보존, 새 9개 테이블 생성.
+- 기존 v4 DB 사본(.tmp-test/ 내 기존 테스트 DB)으로 v5 자동 마이그레이션 검증: `schema_meta.version=5`, 기존 worlds/characters/memories/conversations/stories/relations 보존, 새 9개 테이블 생성.
 
 ### 14.2 9단계 — 스토리 분기·멀티 엔딩 · 감정 음성/표정
 - `services/story.ts`: `buildChapterChoices()` 가 각 장면(챕터)마다 분기 선택지 3개(마지막 장 4개, `bold` 포함)를 결정적으로 생성한다. 각 선택지는 `emotionDelta`(실제 `emotion_states` 반영) · `relationDelta`(같은 세계관 다른 캐릭터와의 관계에 `applyRelationDelta` + `relation_events`, source=`story`) · `responseText`(캐릭터 응답 메시지) · 사건 기억(`memories`)을 만든다.
