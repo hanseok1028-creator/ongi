@@ -326,7 +326,12 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
       scrollToBottom(true);
 
       const finish = (res: SendMessageResponse) => {
-        setMessages((prev) => [...prev.filter((m) => m.id !== tempId), res.userMessage, res.reply]);
+        /* onAccepted 가 임시 메시지를 실제 userMessage 로 이미 바꿨으므로 두 id 모두 제거하고 한 번만 넣는다 */
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== tempId && m.id !== res.userMessage.id),
+          res.userMessage,
+          res.reply,
+        ]);
         setEmotions(res.emotions);
         applySendResult(res);
       };
@@ -756,7 +761,7 @@ export function ChatView({ conversationId, focusMessageId, aiMeta, onBack, onOpe
             <div className="chat-sub">
               <span className={cx('engine-mini', aiMeta?.externalConnected && 'external')}>
                 <span className="dot" />
-                {aiMeta ? (aiMeta.externalConnected ? aiMeta.engineLabel : '로컬 메모리 엔진') : '엔진 확인 중'}
+                {aiMeta ? (aiMeta.externalConnected ? aiMeta.engineLabel : __STANDALONE__ ? '온기 단독 엔진' : '로컬 메모리 엔진') : '엔진 확인 중'}
               </span>
               <span>·</span>
               <span>

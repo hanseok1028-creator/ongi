@@ -1,0 +1,59 @@
+name: Deploy Ongi Standalone PWA to GitHub Pages
+
+# 온기(Ongi) 단독 PWA — 서버 없이 정적 파일(web/dist)만으로 동작하는 빌드를 GitHub Pages 에 배포한다.
+# · VITE_STANDALONE=1 빌드는 base './' 로 생성되므로 /<repo>/ 같은 하위 경로에서도 JS/CSS/이미지/manifest/SW 가 모두 동작한다.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build standalone web bundle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (single-file static standalone PWA)
+        run: npm run build:standalone
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

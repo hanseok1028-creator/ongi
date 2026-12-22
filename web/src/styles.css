@@ -5736,3 +5736,33 @@ button.meta-chip:hover {
 .page {
   animation: fadeUp 0.28s ease;
 }
+
+/* 13단계: 홈에서 뒤로가기를 한 번 눌렀을 때 뜨는 종료 안내 토스트 (2초 뒤 사라짐) */
+.exit-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  background: rgba(26, 26, 42, 0.97);
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 10px 16px;
+  border-radius: 99px;
+  box-shadow: var(--shadow);
+  animation: fadeUp 0.22s ease both;
+  white-space: nowrap;
+}
+.exit-toast__badge {
+  font-size: 15px;
+}
+.exit-toast__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

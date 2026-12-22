@@ -99,7 +99,13 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Pr
           <AccountButton onClick={onAccountClick} />
           <span className={cx('engine-pill', aiMeta?.externalConnected && 'external')} data-testid="engine-pill">
             <span className="dot" />
-            {aiMeta ? (aiMeta.externalConnected ? aiMeta.engineLabel : '로컬 메모리 엔진') : '연결 확인 중'}
+            {aiMeta
+              ? aiMeta.externalConnected
+                ? aiMeta.engineLabel
+                : __STANDALONE__
+                  ? '온기 단독 엔진'
+                  : '로컬 메모리 엔진'
+              : '연결 확인 중'}
           </span>
         </div>
       </header>
@@ -230,6 +236,12 @@ export function HomeView({ aiMeta, worlds, onOpenCharacter, onAccountClick }: Pr
       <div style={{ marginTop: 26, textAlign: 'center', fontSize: 11, color: 'var(--faint)', lineHeight: 1.6 }}>
         세계관마다 기억이 독립적으로 저장됩니다 · 모든 캐릭터는 AI 캐릭터이며 실제 인물이 아닙니다
         <br />
+        {__STANDALONE__ && (
+          <>
+            <span data-testid="standalone-badge">온기 단독 엔진 · 기기 내 저장</span>
+            <br />
+          </>
+        )}
         현재 엔진: {aiMeta?.notice ?? '로컬 메모리 엔진'}
       </div>
     </div>

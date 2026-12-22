@@ -36,6 +36,12 @@ export const LOCAL_USER_ID = 'local-user';
 export const SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS || 30);
 export const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
 
+/**
+ * 단독(Standalone) 실행 여부 — 브라우저 번들(VITE_STANDALONE=1)에서 실행되면 true.
+ * Node 서버 프로세스에는 window/document 가 없으므로 항상 false 이다.
+ */
+export const IS_STANDALONE = typeof window !== 'undefined' && typeof document !== 'undefined';
+
 export type ExternalProviderId = 'openai' | 'anthropic' | 'gemini';
 
 /** 공급자별 .env 키 이름 — 값은 절대 밖으로 내보내지 않고 boolean 설정 여부만 노출한다. */

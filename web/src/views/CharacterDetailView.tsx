@@ -16,7 +16,7 @@ import {
   IconSparkle,
   IconUsers,
 } from '../components/icons';
-import { cx, emotionBars, formatWorldTime, speakText, topEmotionsOf } from '../utils';
+import { cx, emotionBars, formatWorldTime, shareLinkFor, speakText, topEmotionsOf } from '../utils';
 
 interface Props {
   characterId: string;
@@ -156,7 +156,7 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
   };
 
   const copyShareLink = async (code: string) => {
-    const link = `${window.location.origin}/?c=${code}`;
+    const link = shareLinkFor(code);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(link);
@@ -294,7 +294,7 @@ export function CharacterDetailView({ characterId, onBack, onOpenChat, onOpenMem
                 🔗 공유 링크 <span className="badge badge-soft">코드 {c.shareCode}</span>
               </div>
               <div className="share-row">
-                <input className="input" readOnly value={`${window.location.origin}/?c=${c.shareCode}`} onFocus={(e) => e.target.select()} data-testid="detail-share-link" />
+                <input className="input" readOnly value={shareLinkFor(c.shareCode)} onFocus={(e) => e.target.select()} data-testid="detail-share-link" />
                 <button className="btn btn-secondary btn-sm" onClick={() => void copyShareLink(c.shareCode!)} data-testid="detail-copy-share">
                   복사
                 </button>

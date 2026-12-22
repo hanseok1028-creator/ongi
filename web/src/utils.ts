@@ -5,6 +5,25 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
 
+const BASE_URL = import.meta.env.BASE_URL || '/';
+
+/**
+ * 단독(정적) 배포: 시드 이미지처럼 루트 절대경로('/characters/...')로 저장된 자산 URL 을
+ * 현재 배포 경로(GitHub Pages 하위 경로 '/ongi/' · Capacitor 'https://localhost/') 기준으로 바꾼다.
+ * 서버 모드에서는 저장된 값을 그대로 돌려준다.
+ */
+export function assetUrl<T extends string | null | undefined>(url: T): T {
+  if (!url) return url;
+  if (!__STANDALONE__) return url;
+  if (url.startsWith('/') && !url.startsWith('//')) return `${BASE_URL}${url.slice(1)}` as T;
+  return url;
+}
+
+/** 공유 링크 — 배포 경로(BASE_URL)를 보존한다 (?c=CODE) */
+export function shareLinkFor(code: string): string {
+  return new URL(`${BASE_URL}?c=${encodeURIComponent(code)}`, window.location.href).href;
+}
+
 /** '2026-12-22T10:30:00.000Z' → 서울 기준 표시 */
 export function formatDateTime(iso: string, opts: Intl.DateTimeFormatOptions = {}): string {
   try {

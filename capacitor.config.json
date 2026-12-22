@@ -1,0 +1,8 @@
+{
+  "appId": "com.hanseok.ongi",
+  "appName": "온기",
+  "webDir": "web/dist",
+  "android": {
+    "backgroundColor": "#07070c"
+  }
+}

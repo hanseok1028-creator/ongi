@@ -386,8 +386,8 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
           <h1 className="page-title">세계관 &amp; 더보기</h1>
           <p className="page-sub">계정, 세계관, 혼합형 세계 시계, 백업을 관리하세요.</p>
         </div>
-        <span className="engine-pill">
-          <span className="dot" /> SQLite 영구 저장
+        <span className="engine-pill" data-testid="more-storage-pill">
+          <span className="dot" /> {__STANDALONE__ ? '온기 단독 엔진 · 기기 내 저장' : 'SQLite 영구 저장'}
         </span>
       </header>
 
@@ -831,6 +831,11 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
               <h4 data-testid="active-engine-label">
                 현재 엔진 — {engineStatus?.activeEngineLabel ?? aiMeta?.engineLabel ?? '확인 중'}
               </h4>
+              {__STANDALONE__ && (
+                <div className="upload-msg" data-testid="standalone-engine-badge" style={{ marginBottom: 6 }}>
+                  ✅ 온기 단독 엔진 · 기기 내 저장 — 서버 없이 이 기기에서 바로 동작하며 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다.
+                </div>
+              )}
               <p>{engineStatus?.engine?.notice ?? aiMeta?.notice ?? '서버 상태를 확인하고 있어요.'}</p>
               {engineStatus?.model && (
                 <p>
@@ -838,7 +843,7 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
                 </p>
               )}
               <p style={{ marginTop: 6 }} data-testid="provider-setting">
-                서버 설정: <code>AI_PROVIDER</code> = <b>{engineStatus?.providerSetting ?? '-'}</b> · API 키 설정 여부:{' '}
+                {__STANDALONE__ ? '단독 설정' : '서버 설정'}: <code>{__STANDALONE__ ? 'STANDALONE' : 'AI_PROVIDER'}</code> = <b>{engineStatus?.providerSetting ?? '-'}</b> · API 키 설정 여부:{' '}
                 <b data-testid="api-key-configured">{engineStatus?.apiKeyConfigured ? '설정됨' : '미설정'}</b>
               </p>
             </div>
@@ -939,7 +944,8 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
               </div>
             )}
             <p className="field-hint" style={{ marginTop: 8 }}>
-              {engineStatus?.simulation?.configHint ?? '외부 LLM은 서버 .env 에 키를 설정해야 활성화됩니다.'} 키가 없을 때는 안전하게 로컬 메모리 엔진을 유지합니다.
+              {engineStatus?.simulation?.configHint ?? '외부 LLM은 서버 .env 에 키를 설정해야 활성화됩니다.'}{' '}
+              {__STANDALONE__ ? '' : '키가 없을 때는 안전하게 로컬 메모리 엔진을 유지합니다.'}
             </p>
           </div>
 
@@ -1121,15 +1127,24 @@ export function MoreView({ worlds, aiMeta, refreshWorlds, onOpenCharacter }: Pro
             <li>
               <b>iPhone Safari</b>: 공유 버튼 → <b>홈 화면에 추가</b>
             </li>
-            <li>설치하면 주소창 없이 전체 화면 앱처럼 열리고, 앱 셸이 오프라인 캐시됩니다. 대화·기억은 서버 SQLite에 저장됩니다.</li>
+            <li>
+              설치하면 주소창 없이 전체 화면 앱처럼 열리고, 앱 셸이 오프라인 캐시됩니다.{' '}
+              {__STANDALONE__ ? '대화·기억은 이 기기(IndexedDB)에 저장됩니다.' : '대화·기억은 서버 SQLite에 저장됩니다.'}
+            </li>
           </ol>
         )}
       </div>
 
       <div style={{ textAlign: 'center', fontSize: 11, color: 'var(--faint)', marginTop: 22, lineHeight: 1.7 }}>
         온기 v0.4.0 · 9단계 스토리 분기·멀티 엔딩·감정 음성 + 10단계 엔진/토큰 대시보드 + 11단계 안전·신고·차단 + 12단계 PWA·배포 패키지
+        {__STANDALONE__ && (
+          <>
+            {' '}
+            · 13단계 폰 단독 앱(APK+PWA)
+          </>
+        )}
         <br />
-        아키텍처 문서: docs/ARCHITECTURE.md · 배포: docs/DEPLOYMENT.md · 데이터: server/data/roleplay.db (SQLite)
+        아키텍처 문서: docs/ARCHITECTURE.md · 배포: docs/DEPLOYMENT.md · 데이터: {__STANDALONE__ ? '기기 IndexedDB (SQLite WASM)' : 'server/data/roleplay.db (SQLite)'}
       </div>
 
       {toast && <div className="toast">{toast}</div>}

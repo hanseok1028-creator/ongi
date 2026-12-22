@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cx } from '../utils';
+import { assetUrl, cx } from '../utils';
 
 interface AvatarProps {
   name: string;
@@ -22,7 +22,7 @@ export function Avatar({ name, imageUrl, color = '#8b5cf6', size = 42, className
         background: showImg ? undefined : `linear-gradient(135deg, ${color}, #ec4899)`,
       }}
     >
-      {showImg ? <img src={imageUrl!} alt={name} onError={() => setBroken(true)} /> : <span>{name.slice(0, 1)}</span>}
+      {showImg ? <img src={assetUrl(imageUrl)!} alt={name} onError={() => setBroken(true)} /> : <span>{name.slice(0, 1)}</span>}
     </div>
   );
 }
@@ -39,7 +39,7 @@ interface PortraitProps {
 export function Portrait({ name, imageUrl, color = '#8b5cf6', className, emoji }: PortraitProps) {
   const [broken, setBroken] = useState(false);
   if (imageUrl && !broken) {
-    return <img className={className} src={imageUrl} alt={name} loading="lazy" onError={() => setBroken(true)} />;
+    return <img className={className} src={assetUrl(imageUrl)!} alt={name} loading="lazy" onError={() => setBroken(true)} />;
   }
   return (
     <div

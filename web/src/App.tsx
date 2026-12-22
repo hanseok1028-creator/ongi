@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import type { AIMeta, AuthMeResponse, World } from '@ai-roleplay/shared';
 import { api, onAuthChanged, setToken } from './api';
+import { BACK_TRAP_KEY, closeTopBackLayer, EXIT_TOAST_TEXT, EXIT_WINDOW_MS } from './backNav';
 import { AuthContext, type AuthContextValue, type OpenAuthOptions } from './auth';
 import { AuthModal } from './components/AuthModal';
 import { AccountButton } from './components/AccountButton';
@@ -50,6 +53,10 @@ export default function App() {
   const pendingSuccess = useRef<(() => void) | null>(null);
   const [editCharacterId, setEditCharacterId] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
+  const [exitToast, setExitToast] = useState(false);
+  const exitArmedRef = useRef(0);
+  const exitTimerRef = useRef<number | null>(null);
+  const exitingRef = useRef(false);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -122,17 +129,24 @@ export default function App() {
   useEffect(() => {
     if (authLoading) return;
     const params = new URLSearchParams(window.location.search);
-    const pathMatch = window.location.pathname.match(/^\/c\/([A-Za-z0-9]{4,16})\/?$/);
+    const pathMatch = window.location.pathname.match(/\/c\/([A-Za-z0-9]{4,16})\/?$/);
     const code = params.get('c') ?? pathMatch?.[1];
     if (!code) return;
+    const cleanShareUrl = () => {
+      /* 배포 하위 경로(/ongi/)를 유지한 채 공유 파라미터만 지운다. 뒤로가기 센티널 state 는 보존. */
+      const u = new URL(window.location.href);
+      u.searchParams.delete('c');
+      u.pathname = u.pathname.replace(/\/c\/[A-Za-z0-9]{4,16}\/?$/, '/');
+      window.history.replaceState(window.history.state, '', `${u.pathname}${u.search}${u.hash}`);
+    };
     (async () => {
       try {
         const res = await api.characterByShare(code);
-        window.history.replaceState(null, '', '/');
+        cleanShareUrl();
         setStack([{ kind: 'home' }]);
         setScreen({ kind: 'detail', characterId: res.characterId });
       } catch (e) {
-        window.history.replaceState(null, '', '/');
+        cleanShareUrl();
         flash(`공유 링크를 열 수 없어요: ${(e as Error).message}`);
       }
     })();
@@ -275,6 +289,113 @@ export default function App() {
     }
   }, [user, openAuth, switchTab]);
 
+  /* ── 휴대폰 하드웨어 뒤로가기: 모달 → 하위 화면 → 이전 단계 → 홈에서 두 번 누르면 종료 ── */
+  const triggerExit = useCallback(() => {
+    exitingRef.current = true;
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.exitApp();
+      return;
+    }
+    /* 일반 브라우저·PWA: 창 닫기를 시도하고, 막히면 이전 페이지로 돌아가 앱을 벗어난다 */
+    try {
+      window.close();
+    } catch {
+      /* ignore */
+    }
+    window.setTimeout(() => {
+      try {
+        window.history.back();
+      } catch {
+        /* ignore */
+      }
+    }, 60);
+  }, []);
+
+  const handleHardwareBack = useCallback((): boolean => {
+    if (authModal) {
+      closeAuth();
+      return true;
+    }
+    if (closeTopBackLayer()) return true;
+    if (stack.length > 0) {
+      goBack();
+      return true;
+    }
+    if (screen.kind !== 'home') {
+      if (screen.kind === 'create' && editCharacterId) {
+        setEditCharacterId(undefined);
+        return true;
+      }
+      switchTab('home');
+      return true;
+    }
+    /* 홈 루트: 첫 누름 → 종료 안내 토스트, 2초 안에 한 번 더 누르면 종료 */
+    const now = Date.now();
+    if (exitArmedRef.current > 0 && now - exitArmedRef.current <= EXIT_WINDOW_MS) {
+      exitArmedRef.current = 0;
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+      setExitToast(false);
+      triggerExit();
+      return true;
+    }
+    exitArmedRef.current = now;
+    setExitToast(true);
+    if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      exitArmedRef.current = 0;
+      setExitToast(false);
+    }, EXIT_WINDOW_MS);
+    return true;
+  }, [authModal, closeAuth, stack.length, screen, editCharacterId, goBack, switchTab, triggerExit]);
+
+  const backRef = useRef(handleHardwareBack);
+  backRef.current = handleHardwareBack;
+
+  useEffect(() => {
+    const w = window as unknown as { __ONGI_HANDLE_BACK__?: () => boolean };
+    w.__ONGI_HANDLE_BACK__ = () => {
+      backRef.current();
+      return true;
+    };
+    /* PWA·브라우저: 뒤로가기가 앱 밖으로 나가지 않도록 기록 센티널을 하나 끼워 둔다 */
+    const armTrap = () => {
+      try {
+        const current = window.history.state as Record<string, unknown> | null;
+        if (!current || current[BACK_TRAP_KEY] !== true) {
+          window.history.pushState({ ...(current ?? {}), [BACK_TRAP_KEY]: true }, '');
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    armTrap();
+    const onPopState = () => {
+      backRef.current();
+      if (!exitingRef.current) armTrap();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    /* Android Capacitor APK: @capacitor/app 의 하드웨어 backButton 이벤트 */
+    let nativeListener: { remove: () => Promise<void> } | null = null;
+    let disposed = false;
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+      void CapApp.addListener('backButton', () => {
+        backRef.current();
+      }).then((listener) => {
+        if (disposed) void listener.remove();
+        else nativeListener = listener;
+      });
+    }
+    return () => {
+      disposed = true;
+      window.removeEventListener('popstate', onPopState);
+      delete w.__ONGI_HANDLE_BACK__;
+      if (nativeListener) void nativeListener.remove();
+    };
+  }, []);
+
   const authValue: AuthContextValue = useMemo(
     () => ({
       user,
@@ -395,9 +516,15 @@ export default function App() {
                 <span style={{ width: 7, height: 7, borderRadius: '50%', background: aiMeta?.externalConnected ? '#a78bfa' : '#34d399', display: 'inline-block', boxShadow: `0 0 8px ${aiMeta?.externalConnected ? '#a78bfa' : '#34d399'}` }} />
                 {aiMeta?.engineLabel ?? '엔진 확인 중'}
               </strong>
-              {aiMeta?.externalConnected ? `모델: ${aiMeta.model}` : '외부 AI API 미연결 · 규칙 기반 로컬 메모리 엔진으로 즉시 동작'}
+              {aiMeta?.externalConnected
+                ? `모델: ${aiMeta.model}`
+                : __STANDALONE__
+                  ? '온기 단독 엔진 · 기기 내 저장'
+                  : '외부 AI API 미연결 · 규칙 기반 로컬 메모리 엔진으로 즉시 동작'}
               <br />
-              <span style={{ opacity: 0.75 }}>SQLite 영구 저장 · 키는 서버 .env 전용</span>
+              <span style={{ opacity: 0.75 }}>
+                {__STANDALONE__ ? '서버 없이 이 기기에서 실행 · 데이터는 IndexedDB에만 저장' : 'SQLite 영구 저장 · 키는 서버 .env 전용'}
+              </span>
             </div>
           </div>
         </aside>
@@ -438,6 +565,14 @@ export default function App() {
         {notice && (
           <div className="toast" data-testid="app-toast">
             {notice}
+          </div>
+        )}
+        {exitToast && (
+          <div className="exit-toast" role="status" aria-live="assertive" data-testid="exit-toast">
+            <span className="exit-toast__badge" aria-hidden="true">
+              👋
+            </span>
+            <span className="exit-toast__text">{EXIT_TOAST_TEXT}</span>
           </div>
         )}
       </div>

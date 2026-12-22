@@ -1,6 +1,6 @@
 # 온기(Ongi) — AI 캐릭터 대화 · 자유 역할극 플랫폼
 
-> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)** + **9단계(음성·표정 연동 · 스토리 분기·멀티 엔딩)** + **10단계(외부 AI 연결 대시보드 · 토큰/비용 관리)** + **11단계(안전·모더레이션 · 공유/신고/차단)** + **12단계(PWA · 모바일 최종 마감 · 배포 패키지)** — **1~12단계 전체 구현 완료**
+> 1단계(아키텍처) + 2단계(모바일 우선 다크모드 UI) + **3단계(회원가입·로그인 · 사용자별 데이터 격리)** + **4단계(캐릭터 스튜디오 고도화)** + **5단계(AI 대화 시스템 고도화)** + **6단계(장기 기억 시스템 고도화)** + **7단계(독립 캐릭터 관계 · 비밀 접근 제어 심화)** + **8단계(혼합형 시간 · 미접속 자율 사건 · 단체 대화)** + **9단계(음성·표정 연동 · 스토리 분기·멀티 엔딩)** + **10단계(외부 AI 연결 대시보드 · 토큰/비용 관리)** + **11단계(안전·모더레이션 · 공유/신고/차단)** + **12단계(PWA · 모바일 최종 마감 · 배포 패키지)** + **13단계(폰 단독 앱 — 서버 없는 APK+PWA 빌드)** — **1~13단계 전체 구현 완료**
 > 모노레포: `shared/` (공용 타입) · `server/` (Express 5 + TypeScript + SQLite) · `web/` (React 19 + Vite + PWA)
 > 배포 가이드: **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** (로컬·Docker·Render·Fly.io·Railway·환경변수·DB 백업)
 
@@ -21,6 +21,12 @@ npm start              # → http://127.0.0.1:8787
 # Docker (멀티스테이지 · /data 볼륨에 SQLite·업로드 영구 저장)
 docker build -t ongi-ai-roleplay .
 docker run -d -p 8787:8787 -v ongi-data:/data --env-file .env ongi-ai-roleplay
+
+# 폰 단독 앱(서버 없이 정적 파일만으로 100% 동작 · sql.js WASM + IndexedDB)
+npm run build:standalone   # web/dist 에 단독 빌드 산출 (base './' → GitHub Pages 하위 경로·Capacitor 대응)
+npx cap sync android       # web/dist → android/app/src/main/assets/public 동기화
+#   → Android Studio/Gradle 로 APK 빌드, 또는 GitHub Actions(ci-templates/build-apk.yml)로 ongi-debug-apk 아티팩트 생성
+python3 scripts/verify_standalone.py   # 단독 빌드 검증 (정적 서버만 띄워 대화·기억·스토리·단체·계정·뒤로가기·하위경로/오프라인)
 
 # 그 밖에
 npm run typecheck      # shared · server · web 타입체크
@@ -121,20 +127,37 @@ AI_MODEL=gpt-4.1-mini
 | ![단체 대화](screenshots/14-group-chat.png) 같은 세계관 단체 대화 (8단계) | ![스토리·엔딩](screenshots/15-story-branch-ending.png) 스토리 챕터/분기/엔딩 카드 (9단계) |
 | ![엔진·토큰](screenshots/16-engine-usage-dashboard.png) AI 엔진·토큰 대시보드 (10단계) | ![안전·PWA](screenshots/17-safety-pwa-more.png) 안전/신고/차단 + PWA 설치 카드 (11~12단계) |
 | ![온기 홈](screenshots/18-ongi-home.png) 온기 리브랜딩 홈 | ![온기 로그인](screenshots/19-ongi-auth.png) 온기 계정 만들기 모달 |
+| ![단독 홈](screenshots/20-ongi-standalone-home.png) 폰 단독 앱 홈 (서버 없음 · 온기 단독 엔진) | ![단독 대화](screenshots/21-ongi-standalone-chat.png) 폰 단독 앱 대화 · 기억 유지 (IndexedDB) |
 
 추가: `03b-memory-extracted-drawer.png`, `03c-memory-used-drawer.png`, `02b-character-emotions.png`.
 
 검증 결과: Playwright 실제 브라우저 검증(1~2단계 + 3~4단계 + 5~6단계 + 7~8단계 + **9~12단계**) 전 단계 통과 · **콘솔 에러 0 · 페이지 에러 0** · 백엔드 API 스모크 34개 항목 + **3~4단계 API 격리 테스트 99개 항목** + **5~6단계 API 테스트 73개 항목** + **7~8단계 API 테스트 68개 항목** + **9~12단계 API 테스트 73개 항목 통과** · `shared`/`server`/`web` 타입체크·빌드 오류 0 · 기존 v3 DB→v4, **v4 DB→v5 비파괴 마이그레이션 확인**.
+
+## 13단계 — 폰 단독 앱 (APK + PWA, 서버 없음)
+
+- **단독 실행 구조**: `VITE_STANDALONE=1` 빌드에서 `web/src/api.ts` 의 fetch 가 네트워크 `/api` 대신 브라우저 내장 로컬 백엔드(`web/src/standalone/bridge.ts`)로 향한다.
+  - `sql.js`(SQLite WASM)로 서버의 실제 백엔드 코드(`server/dist/routes/api.js` · `services/*` · `seed.js` · `db.js`)를 브라우저 안에서 그대로 실행한다
+    (`node:sqlite`→`sql.js`, `express`→미니 라우터, `node:crypto`/`fs`/`path`/`dotenv`→경량 셰임으로 alias, `vite.config.ts` 의 `standaloneServerPlugin`).
+  - DB 전체 바이트를 요청마다 IndexedDB(`ongi-standalone/kv/sqlite`)에 영구 저장 → 새로고침·앱 재시작 후에도 대화·기억·감정·관계·스토리·엔딩·계정·신고·차단이 유지된다.
+  - 기존 서버 모드(`npm run build && npm start`, Express + `node:sqlite`)는 그대로 유지된다 (`IS_STANDALONE` 은 브라우저에서만 true).
+- **단독 모드 UI**: 홈/사이드바/대화 헤더/더보기 대시보드에 `온기 단독 엔진 · 기기 내 저장` 표시, 업로드 이미지는 DataURL 로 로컬 저장(2.5MB·매직바이트 검증 동일).
+- **뒤로가기**: Android Capacitor `@capacitor/app` 의 `backButton` 이벤트 + 웹 `popstate` 센티널 → 모달/하위 화면 → 이전 단계 → 홈에서 두 번 누르면 종료 토스트 후 종료.
+- **정적 경로**: 단독 빌드는 `base: './'` → GitHub Pages 하위 경로(`/ongi/`, `/ai-roleplay/`)와 Capacitor WebView(`https://localhost/`) 모두에서 JS/CSS/이미지/manifest/서비스 워커가 동작하고, 오프라인 재열기도 검증했다.
+- **Capacitor 8 Android 프로젝트**: `capacitor.config.json`(appId `com.hanseok.ongi` · appName `온기` · webDir `web/dist`), `android/` (아이콘·다크 스플래시·상태바 `#07070c` — `scripts/gen_android_icons.py` 로 재생성 가능).
+- **GitHub Actions 템플릿**: `ci-templates/build-apk.yml`(디버그 APK → `ongi-debug-apk` 아티팩트) · `ci-templates/deploy-pages.yml`(단독 PWA Pages 배포) — 토큰 권한 제약으로 저장소 `.github/workflows/` 대신 GitHub 웹에서 붙여넣어 추가하는 방법은 `ci-templates/README.md`.
+- 로컬에는 Java/Android SDK 가 없어 APK 컴파일 자체는 GitHub Actions 러너에서 수행된다. 로컬 검증은 `node scripts/verify_standalone.py`(정적 서버만으로 21단계 통과 · 콘솔/페이지 에러 0 · `/api` 요청 0건)으로 마쳤다.
 
 ## 디렉터리
 
 ```
 shared/   공용 타입 (7종 기억 · 18종 감정 · 14필드 캐릭터 · 세계관 · 관계 · 스토리/엔딩 · 음성 프로필 · 사용량/엔진 · 안전/신고/차단 · API)
 server/   Express 5 + TypeScript + node:sqlite (routes · services/story·usage·safety·chat·relations·secrets·autonomous·groups · ai · seed · db · uploads/)
-web/      React 19 + TypeScript + Vite + PWA (views · components · pwa.ts · auth.tsx · styles.css · public/characters · public/icons · public/manifest.webmanifest · public/sw.js)
+web/      React 19 + TypeScript + Vite + PWA (views · components · pwa.ts · auth.tsx · styles.css · public/characters · public/icons · public/manifest.webmanifest · public/sw.js · standalone/ 단독 브리지·셰임·IndexedDB)
+android/  Capacitor 8 Android 프로젝트 (com.hanseok.ongi · 온기 아이콘/다크 스플래시 · @capacitor/app 뒤로가기)
+ci-templates/  build-apk.yml · deploy-pages.yml · README.md (GitHub 웹에서 .github/workflows 로 추가)
 docs/     ARCHITECTURE.md · DEPLOYMENT.md
-scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · verify_stage912.py · verify_ongi.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs · test_stage912.mjs
-screenshots/  (01~19)
+scripts/  dev.mjs · reset-db.mjs · verify.py · verify_stage34.py · verify_stage56.py · verify_stage78.py · verify_stage912.py · verify_ongi.py · verify_standalone.py · gen_android_icons.py · test_stage34.mjs · test_stage56.mjs · test_stage78.mjs · test_stage912.mjs
+screenshots/  (01~21)
 Dockerfile · .dockerignore · .env.example
 ```
 

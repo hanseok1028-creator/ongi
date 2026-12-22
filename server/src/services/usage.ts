@@ -16,7 +16,7 @@ import {
 } from '@ai-roleplay/shared';
 import { db } from '../db.js';
 import { KRW_PER_USD, rowToUsageLog } from '../mappers.js';
-import { aiConfig, envKeyStatus, providerKeyConfigured, type ExternalProviderId } from '../config.js';
+import { aiConfig, envKeyStatus, providerKeyConfigured, IS_STANDALONE, type ExternalProviderId } from '../config.js';
 import { getAIMeta, getProvider } from '../ai/provider.js';
 import { nowIso, uid } from '../util.js';
 
@@ -263,6 +263,20 @@ function buildProviders(active: AIEngineKind, providerSetting: string, model: st
     const selectedByEnv = providerSetting === id;
     const isActive = active === id;
     const providerModel = selectedByEnv ? model : defaultModelFor(id);
+    if (IS_STANDALONE) {
+      return {
+        id,
+        label: ENGINE_LABELS[id],
+        external: true,
+        active: false,
+        keyConfigured: false,
+        selectedByEnv: false,
+        keyEnv: '단독 모드에서는 사용하지 않음',
+        model: providerModel,
+        note: '단독 모드에서는 외부 AI API를 쓰지 않습니다 · 온기 단독 엔진이 기기 안에서 처리합니다',
+        estimatedCostPerTurnUsd: estimateCostUsd(id, providerModel, 1200, 350),
+      };
+    }
     return {
       id,
       label: ENGINE_LABELS[id],
@@ -296,6 +310,36 @@ const KEY_POLICY =
 
 export function getEngineStatus(userId: string): EngineStatusResponse {
   const meta = getAIMeta();
+  if (IS_STANDALONE) {
+    const pref = preferenceRow(userId);
+    const preferredEngine = pref?.preferredEngine ?? 'local';
+    return {
+      engine: meta,
+      activeEngine: 'local',
+      activeEngineLabel: meta.engineLabel,
+      apiKeyConfigured: false,
+      providerSetting: 'standalone',
+      model: null,
+      envKeys: { AI_API_KEY: false, AI_PROVIDER: false, AI_MODEL: false, OPENAI_API_KEY: false, ANTHROPIC_API_KEY: false, GEMINI_API_KEY: false },
+      providers: buildProviders('local', 'standalone', null),
+      preference: {
+        preferredEngine: preferredEngine === 'local' ? 'local' : preferredEngine,
+        applied: preferredEngine === 'local',
+        note:
+          preferredEngine === 'local'
+            ? '온기 단독 엔진 사용 (기기 내 저장 · 무료 · 즉시)'
+            : '단독 모드에서는 외부 AI API를 쓸 수 없어 온기 단독 엔진(기기 내 저장)을 유지합니다.',
+      },
+      simulation: {
+        localEngineAvailable: true,
+        externalRequiresEnv: false,
+        configHint:
+          '단독 모드에서는 서버 .env 가 없으며, 외부 AI API 없이 기기 안의 온기 단독 엔진으로 항상 동작합니다. 모든 데이터는 이 기기의 IndexedDB에만 저장됩니다.',
+      },
+      keyPolicy: '단독 모드: 모든 데이터는 이 기기의 IndexedDB에만 저장되며 외부로 전송되지 않습니다.',
+      serverTime: nowIso(),
+    };
+  }
   const { apiKey, provider, model } = aiConfig();
   const active = meta.engine;
   const providerSetting =
@@ -381,9 +425,11 @@ export function simulateEngine(userId: string, requestedRaw: string): EngineSimu
     message = `${ENGINE_LABELS[requested]} 키가 설정되어 있습니다. 서버 재시작 후 활성화됩니다.`;
   } else {
     fallbackToLocal = active === 'local';
-    message = `${ENGINE_LABELS[requested]} 전환에는 서버 .env의 ${
-      requested === 'openai' ? 'OPENAI_API_KEY 또는 ' : requested === 'anthropic' ? 'ANTHROPIC_API_KEY 또는 ' : 'GEMINI_API_KEY 또는 '
-    }AI_API_KEY 와 AI_PROVIDER=${requested} 설정이 필요합니다. 키가 없어 ${fallbackToLocal ? '안전하게 로컬 메모리 엔진을 유지' : '현재 엔진을 유지'}합니다.`;
+    message = IS_STANDALONE
+      ? '단독 모드에서는 외부 AI API를 사용할 수 없어 온기 단독 엔진(기기 내 저장)을 유지합니다.'
+      : `${ENGINE_LABELS[requested]} 전환에는 서버 .env의 ${
+          requested === 'openai' ? 'OPENAI_API_KEY 또는 ' : requested === 'anthropic' ? 'ANTHROPIC_API_KEY 또는 ' : 'GEMINI_API_KEY 또는 '
+        }AI_API_KEY 와 AI_PROVIDER=${requested} 설정이 필요합니다. 키가 없어 ${fallbackToLocal ? '안전하게 로컬 메모리 엔진을 유지' : '현재 엔진을 유지'}합니다.`;
   }
 
   const pref = {
@@ -416,7 +462,7 @@ export function simulateEngine(userId: string, requestedRaw: string): EngineSimu
     message,
     comparison,
     preference: pref,
-    keyPolicy: KEY_POLICY,
+    keyPolicy: IS_STANDALONE ? '단독 모드: 모든 데이터는 이 기기의 IndexedDB에만 저장되며 외부로 전송되지 않습니다.' : KEY_POLICY,
   };
 }
 

@@ -30,7 +30,7 @@ import {
   IconTrash,
   IconUpload,
 } from '../components/icons';
-import { cx, speakText } from '../utils';
+import { assetUrl, cx, shareLinkFor, speakText } from '../utils';
 
 interface Props {
   worlds: World[];
@@ -477,7 +477,7 @@ export function CreateView({ worlds, aiMeta, editCharacterId, onOpenCharacter }:
   };
 
   const copyShareLink = async (code: string) => {
-    const link = `${window.location.origin}/?c=${code}`;
+    const link = shareLinkFor(code);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(link);
@@ -823,7 +823,7 @@ export function CreateView({ worlds, aiMeta, editCharacterId, onOpenCharacter }:
                   🔗 캐릭터 공유 링크 <span className={cx('badge', editingPublic ? 'badge-new' : 'badge-soft')}>{editingPublic ? '🌐 공개' : '🔒 비공개'}</span>
                 </div>
                 <div className="share-row">
-                  <input className="input" readOnly value={`${window.location.origin}/?c=${editingShareCode}`} data-testid="share-link-input" onFocus={(e) => e.target.select()} />
+                  <input className="input" readOnly value={shareLinkFor(editingShareCode)} data-testid="share-link-input" onFocus={(e) => e.target.select()} />
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyShareLink(editingShareCode)} data-testid="copy-share-link">
                     복사
                   </button>
@@ -892,7 +892,7 @@ export function CreateView({ worlds, aiMeta, editCharacterId, onOpenCharacter }:
                       onClick={() => { set('imageUrl', p.url); setUploadMsg(null); }}
                       data-testid={`image-preset-${p.name}`}
                     >
-                      <img src={p.url} alt={p.label} loading="lazy" />
+                      <img src={assetUrl(p.url)} alt={p.label} loading="lazy" />
                       <span>{p.label}</span>
                     </button>
                   ))}

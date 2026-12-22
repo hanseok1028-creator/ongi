@@ -10,7 +10,7 @@ import {
   type MessageChoice,
   type VoiceMeta,
 } from '@ai-roleplay/shared';
-import { aiConfig } from '../config.js';
+import { aiConfig, IS_STANDALONE } from '../config.js';
 import { dominantEmotion } from './emotion.js';
 import { LocalMemoryEngineProvider } from './local-engine.js';
 import {
@@ -322,6 +322,22 @@ export function getLocalProvider(): LocalMemoryEngineProvider {
 }
 
 export function getAIMeta(): AIMeta {
+  if (IS_STANDALONE) {
+    return {
+      engine: 'local',
+      engineLabel: '온기 단독 엔진',
+      externalConnected: false,
+      model: '기기 내 저장 (IndexedDB)',
+      notice: '온기 단독 엔진 · 기기 내 저장 — 서버 없이 기기 안에서 규칙 기반 로컬 메모리 엔진으로 동작하며, 모든 데이터는 이 기기에만 저장됩니다.',
+      limits: [
+        '단독 모드: 외부 AI API 없이 규칙 기반 로컬 메모리 엔진이 응답·기억 추출·감정 변화·초안 생성·대화 요약을 기기 안에서 즉시 처리합니다.',
+        '모든 대화·기억·감정·관계·스토리·계정 데이터는 이 기기의 IndexedDB(SQLite WASM)에만 저장되며 밖으로 전송되지 않습니다.',
+        '스트리밍은 로컬 SSE 타이핑 효과로 제공되고, 음성 재생은 기기 음성 합성을 사용합니다.',
+        '이미지 업로드는 용량 제한과 형식 검증 후 기기 안에 DataURL 로 저장됩니다.',
+      ],
+      serverTime: new Date().toISOString(),
+    };
+  }
   const provider = getProvider();
   return {
     engine: provider.kind,

@@ -216,3 +216,31 @@ docker start ongi
 - **외부 LLM**: `.env` 키가 없으면 로컬 메모리 엔진이 동작합니다. 키를 넣은 외부 LLM 호출 품질/스트리밍은 실제 키로 별도 검증이 필요합니다(어댑터·자동 폴백은 구현됨).
 - **PWA 오프라인 셸**: 정적 앱 셸만 캐시하며 `/api` 응답(대화·기억 데이터)은 캐시하지 않습니다.
 - **안전 필터**: 기본 규칙 기반(키워드) 필터입니다. 운영 단계에서 외부 모더레이션 API를 붙이려면 `server/src/services/safety.ts` 의 `checkSafety()` 를 교체/확장하세요.
+
+
+## 9. 폰 단독 앱 (서버 없음 — PWA · Android APK)
+
+서버·DB·외부 AI 없이 **정적 파일만으로** 온기가 100% 동작하는 빌드다. 데이터는 사용자 기기의 브라우저 IndexedDB(SQLite WASM, `sql.js`)에만 저장된다.
+
+```bash
+npm run build:standalone   # web/dist 에 단독 빌드 (VITE_STANDALONE=1 · base './')
+python3 -m http.server 8790 --directory web/dist   # 아무 정적 서버로나 서빙 가능 (/api 불필요)
+python3 scripts/verify_standalone.py               # 정적 서버만으로 전 기능·하위경로(/ongi/)·오프라인 검증
+```
+
+### 9.1 PWA (GitHub Pages)
+- `ci-templates/deploy-pages.yml` 을 저장소 GitHub 웹에서 `.github/workflows/deploy-pages.yml` 로 추가하면 `main` 푸시마다 `web/dist` 가 Pages 에 배포된다.
+- 단독 빌드는 `base: './'` 라 `https://<user>.github.io/<repo>/` 하위 경로에서도 JS/CSS/캐릭터 이미지/manifest/서비스 워커가 모두 동작한다.
+- 폰 브라우저에서 해당 주소를 연 뒤 "홈 화면에 추가" → 앱처럼 설치(오프라인 앱 셸 캐시).
+
+### 9.2 Android APK (Capacitor 8)
+- `capacitor.config.json`: `appId: com.hanseok.ongi` · `appName: 온기` · `webDir: web/dist`.
+- `ci-templates/build-apk.yml` 을 `.github/workflows/build-apk.yml` 로 추가하면 Actions 가 `npm ci → npm run build:standalone → npx cap sync android → ./gradlew assembleDebug` 를 실행하고 `ongi-debug-apk` 아티팩트를 올린다.
+  - 러너 기본 `sdkmanager` 로 `platform-tools` · `platforms;android-36` · `build-tools;36.0.0` 만 설치한다(`android/variables.gradle` 의 compileSdk/targetSdk 36 과 일치, `android-actions/setup-android@v3` 미사용).
+- 로컬에서 APK 를 만들려면 JDK 21 + Android SDK(API 36)가 필요하다:
+  ```bash
+  npm run build:standalone && npx cap sync android && (cd android && ./gradlew assembleDebug)
+  # 결과: android/app/build/outputs/apk/debug/app-debug.apk
+  ```
+- 아이콘·다크 스플래시·테마 리소스는 `python3 scripts/gen_android_icons.py` 로 `web/public/icons/icon-512.png` 에서 다시 생성할 수 있다.
+- 하드웨어 뒤로가기: `@capacitor/app` 의 `backButton` 이벤트(네이티브) / `popstate` 센티널(웹) → 모달·하위 화면 → 이전 단계 → 홈에서 두 번 누르면 종료 토스트 후 종료.

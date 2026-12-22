@@ -51,6 +51,15 @@ function isStandalone(): boolean {
   return mq || iosStandalone;
 }
 
+/** 배포 경로(BASE_URL)를 반영한 서비스 워커 URL — 하위 경로(/ongi/)·Capacitor 에서도 깨지지 않는다 */
+function serviceWorkerUrl(): string {
+  return new URL(`${import.meta.env.BASE_URL}sw.js`, window.location.href).href;
+}
+
+function serviceWorkerScope(): string {
+  return new URL(import.meta.env.BASE_URL, window.location.href).href;
+}
+
 export function getPWAState(): PWAState {
   return state;
 }
@@ -105,21 +114,17 @@ export function initPWA(): void {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       void refreshPWAState();
     });
-    window.addEventListener('load', () => {
+    const registerSW = () => {
       navigator.serviceWorker
-        .register('/sw.js')
+        .register(serviceWorkerUrl(), { scope: serviceWorkerScope() })
         .then(() => refreshPWAState())
         .catch(() => {
           /* SW 등록 실패 시에도 앱은 정상 동작 */
         });
-    });
+    };
+    window.addEventListener('load', registerSW);
     /* 혹시 load 이벤트가 이미 지났으면 즉시 등록 */
-    if (document.readyState === 'complete') {
-      navigator.serviceWorker
-        .register('/sw.js')
-        .then(() => refreshPWAState())
-        .catch(() => {});
-    }
+    if (document.readyState === 'complete') registerSW();
     navigator.serviceWorker.ready.then(() => refreshPWAState()).catch(() => {});
   }
 }

@@ -70,6 +70,18 @@ import type {
 
 const API_BASE = '/api';
 const TOKEN_KEY = 'ongi_auth_token';
+
+/**
+ * 단독(Standalone) 빌드에서는 fetch('/api/...') 를 브라우저 내장 로컬 백엔드(sql.js + IndexedDB)로 보낸다.
+ * 서버 모드(__STANDALONE__ === false)에서는 기존처럼 네트워크 fetch 를 그대로 사용한다.
+ */
+async function appFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (__STANDALONE__) {
+    const { standaloneFetch } = await import('./standalone/bridge');
+    return standaloneFetch(input, init);
+  }
+  return fetch(input, init);
+}
 /* 리브랜딩 이전(ZETA) 세션 토큰 호환용 키 — 읽으면 새 키로 이전하고 지운다. */
 const LEGACY_TOKEN_KEY = 'zeta_auth_token';
 
@@ -129,7 +141,7 @@ export function setToken(token: string | null): void {
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await appFetch(`${API_BASE}${path}`, {
     ...options,
     headers: {
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
@@ -310,7 +322,7 @@ export const api = {
     }),
   downloadMemoriesExport: async (): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/memories/export`, {
+    const res = await appFetch(`${API_BASE}/memories/export`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
@@ -410,7 +422,7 @@ export const api = {
     },
   ): Promise<void> => {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
+    const res = await appFetch(`${API_BASE}/conversations/${encodeURIComponent(id)}/messages/stream`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -518,7 +530,7 @@ export const api = {
   /* backup (토큰 포함 다운로드) */
   downloadBackup: async (): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/backup`, {
+    const res = await appFetch(`${API_BASE}/backup`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {

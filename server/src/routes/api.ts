@@ -78,7 +78,7 @@ import {
   type BlockedListResponse,
 } from '@ai-roleplay/shared';
 import { db, transaction, countRows, makeShareCode } from '../db.js';
-import { LOCAL_USER_ID, MAX_IMAGE_BYTES, SESSION_TTL_DAYS, UPLOADS_DIR } from '../config.js';
+import { LOCAL_USER_ID, MAX_IMAGE_BYTES, SESSION_TTL_DAYS, UPLOADS_DIR, IS_STANDALONE } from '../config.js';
 import {
   memoryToBrief,
   normalizeAppearanceMeta,
@@ -1034,6 +1034,15 @@ function validImageUrl(raw: unknown): { ok: boolean; value: string | null; error
   if (raw === null || raw === undefined || raw === '') return { ok: true, value: null };
   const url = String(raw).trim();
   if (url.startsWith('data:')) {
+    /* 단독(Standalone) 모드: 서버 업로드 디렉터리가 없으므로 업로드 API 가 돌려준 DataURL 을 그대로 DB 에 저장한다 */
+    if (IS_STANDALONE) {
+      const m = url.match(/^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) return { ok: false, value: null, error: 'PNG · JPEG · WebP 이미지만 저장할 수 있어요.' };
+      if (url.length > Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 64) {
+        return { ok: false, value: null, error: `이미지는 ${(MAX_IMAGE_BYTES / 1024 / 1024).toFixed(1)}MB 이하만 저장할 수 있어요.` };
+      }
+      return { ok: true, value: url };
+    }
     return { ok: false, value: null, error: '이미지는 업로드 API로 저장한 주소를 사용해 주세요. (data: URL 직접 저장 불가)' };
   }
   if (url.length > 400) return { ok: false, value: null, error: '이미지 주소가 너무 깁니다.' };
@@ -2193,7 +2202,10 @@ api.post('/uploads/image', (req, res) => {
   const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
   const filename = `${uid('img')}.${ext}`;
   fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
-  const payload: ImageUploadResponse = { url: `/uploads/${filename}`, mime, size: buf.length };
+  /* 단독(Standalone) 모드: 서버 업로드 디렉터리가 없으므로 DataURL 로 DB 에 함께 저장한다 (용량 제한·매직바이트 검증은 동일) */
+  const payload: ImageUploadResponse = IS_STANDALONE
+    ? { url: `data:${mime};base64,${m[2]}`, mime, size: buf.length }
+    : { url: `/uploads/${filename}`, mime, size: buf.length };
   return res.status(201).json(payload);
 });
 
