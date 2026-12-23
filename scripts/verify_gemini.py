@@ -10,9 +10,10 @@
   3) 저장 및 연결 테스트(모의 200) → '✅ Gemini 연결됨 (gemini-2.5-flash)' · localStorage 저장 · 엔진 배지 전환
   4) 모델 변경(gemini-2.0-flash → 다시 gemini-2.5-flash) 저장·테스트
   5) 1:1 대화 2턴: Gemini REST 직접 호출 검증
-     - URL(/v1beta/models/gemini-2.5-flash:generateContent)에 키 미포함 · x-goog-api-key 헤더로만 전송
-     - systemInstruction 프롬프트에 캐릭터 14필드·'진짜 사람처럼' 지시·최근 대화(이전 턴 원문) 포함
-     - contents 에 현재 플레이어 메시지 포함
+     - URL(/v1beta/models/gemini-3.5-flash-lite:generateContent)에 키 미포함 · x-goog-api-key 헤더로만 전송
+     - systemInstruction 맨 앞 질문 우선 0순위 규칙·캐릭터 14필드·진짜 사람처럼 지시·4문장 허용 포함
+     - contents 가 user/model 멀티턴으로 교대하고 시드 과거 원문 + 직전 user/model 원문 + 현재 user 질문이 중복 없이 포함
+     - generationConfig temperature 0.8 · topP 0.9 · maxOutputTokens 1200 · responseMimeType application/json
      - JSON 응답 파싱 · 자연스러운 한국어 대사 표시 · emotionDelta(호감/기쁨) 실제 반영 · usageMetadata 기록
   6) Gemini 가 일반 텍스트로 답한 경우에도 깨지지 않고 그대로 표시
   7) 429(무료 한도) · 401(키 오류) → 짧은 폴백 토스트 + 온기 단독 엔진 자동 폴백(대화 중단 없음)
@@ -116,8 +117,10 @@ def install_gemini_mock(context):
         headers = {k.lower(): v for k, v in (request.headers or {}).items()}
         contents = body.get("contents", [])
         user_text = ""
-        if contents and contents[0].get("parts"):
-            user_text = contents[0]["parts"][0].get("text", "")
+        for c in reversed(contents):
+            if c.get("role") == "user" and c.get("parts"):
+                user_text = "".join(p.get("text", "") for p in c["parts"])
+                break
         system_text = ""
         si = body.get("systemInstruction", {})
         if si.get("parts"):
@@ -424,9 +427,7 @@ def main():
             delta_text = delta_badge.inner_text()
             assert "호감" in delta_text and "기쁨" in delta_text, f"emotionDelta 뱃지 = {delta_text!r}"
 
-            chat_reqs = [
-                r for r in report["gemini_requests"] if not r["is_test"] and "[플레이어]" in r["user_text"]
-            ][gem_before:]
+            chat_reqs = [r for r in report["gemini_requests"] if not r["is_test"]][gem_before:]
             assert len(chat_reqs) >= 2, f"Gemini 대화 호출 수 = {len(chat_reqs)}"
             r1, r2 = chat_reqs[0], chat_reqs[1]
             for idx, r in enumerate((r1, r2), 1):
@@ -434,9 +435,17 @@ def main():
                 assert TEST_KEY not in r["url"] and "?key=" not in r["url"], "URL 에 API 키가 들어 있습니다"
                 assert r["header_key_matches"], "x-goog-api-key 헤더에 키가 없습니다"
                 assert r["content_type"].startswith("application/json")
-                assert r["body"]["generationConfig"]["responseMimeType"] == "application/json"
-                assert r["body"]["generationConfig"].get("maxOutputTokens") == 1200
+                gc = r["body"]["generationConfig"]
+                assert gc["responseMimeType"] == "application/json"
+                assert gc.get("maxOutputTokens") == 1200
+                assert gc.get("temperature") == 0.8 and gc.get("topP") == 0.9, f"generationConfig = {gc}"
                 sys_p = r["system_text"]
+                assert sys_p.index("# 0순위 절대 규칙") < sys_p.index("# 말하는 방식"), "질문 우선 규칙이 맨 위가 아닙니다"
+                assert "반드시 첫 문장에서 그 질문/말에 직접적이고 명확하게 답하세요" in sys_p
+                assert "질문을 씹거나" in sys_p and "진짜 Secret Gate 비밀" in sys_p
+                assert "① 질문/말에 대한 직접적인 답 → ② 자연스러운 반응 한 마디 → ③ 공 넘기기 훅" in sys_p
+                assert "4문장까지 허용" in sys_p
+                assert '"content": "0순위:' in sys_p
                 assert "한서윤" in sys_p, "시스템 프롬프트에 캐릭터 이름이 없습니다"
                 assert "진짜 사람처럼" in sys_p and "티키타카" in sys_p, "자연스러운 사람 대화 지시가 없습니다"
                 assert "흐름 이어받기" in sys_p and "언제부터 와있었어?" in sys_p, "맥락 이어받기 지시가 없습니다"
@@ -444,11 +453,27 @@ def main():
                 assert "기억에 없는 사실" in sys_p or "아는 척 지어내지" in sys_p, "기억 환각 금지 지시가 없습니다"
                 assert "# 캐릭터" in sys_p and "플레이어와의 관계" in sys_p and "세계관" in sys_p
                 assert "# 검색된 기억" in sys_p and "Secret Gate" in sys_p
-                assert "# 최근 대화" in sys_p
+                assert "# 대화 입력" in sys_p and "# 최근 대화" not in sys_p, "최근 대화는 system이 아니라 contents 멀티턴으로 보내야 합니다"
+                contents = r["body"]["contents"]
+                assert contents and contents[0]["role"] == "user", f"첫 content가 user가 아닙니다: {contents[:1]}"
+                assert contents[-1]["role"] == "user", f"마지막 content가 현재 user가 아닙니다: {contents[-1:]}"
+                assert all(c["role"] in ("user", "model") for c in contents)
+                assert all(contents[i]["role"] != contents[i - 1]["role"] for i in range(1, len(contents))), f"user/model 교대가 아닙니다: {[c['role'] for c in contents]}"
+                assert all(c.get("parts") and c["parts"][0].get("text") for c in contents)
             assert "안녕! 오늘 기분 어때?" in r1["user_text"]
             assert "언제부터 와있었어?" in r2["user_text"]
-            assert "안녕! 오늘 기분 어때?" in r2["system_text"], "턴2 시스템 프롬프트에 직전 대화(턴1 원문)가 없습니다"
-            log("턴2: URL·x-goog-api-key 헤더·자연스러운 사람 대화 프롬프트·최근 대화(직전 턴 원문)·emotionDelta(호감+5·기쁨+6) 반영 확인")
+            r1c = r1["body"]["contents"]
+            r2c = r2["body"]["contents"]
+            # 단독 앱 시드 대화가 이미 있으므로 턴1도 시드 과거 턴 + 현재 user까지 이어진다.
+            # 핵심: contents는 user로 시작해 user/model이 교대하고, 현재 질문이 마지막 user에 딱 한 번 들어간다.
+            assert "안녕! 오늘 기분 어때?" in r1c[-1]["parts"][0]["text"], f"턴1 마지막 content = {r1c[-1:]}"
+            assert sum("안녕! 오늘 기분 어때?" in c["parts"][0]["text"] for c in r1c) == 1, "턴1 현재 질문이 중복되었습니다"
+            assert len(r1c) >= 2 and "길을 좀 헤맸어" in r1c[0]["parts"][0]["text"], f"턴1 시드 과거 원문 누락 = {r1c[:1]}"
+            assert r2c[-3]["role"] == "user" and "안녕! 오늘 기분 어때?" in r2c[-3]["parts"][0]["text"], "턴2 contents에 턴1 user 원문이 없습니다"
+            assert r2c[-2]["role"] == "model" and "어… 그냥 그렇지. 넌?" in r2c[-2]["parts"][0]["text"], "턴2 contents에 턴1 model 답장 원문이 없습니다"
+            assert r2c[-1]["role"] == "user" and "언제부터 와있었어?" in r2c[-1]["parts"][0]["text"], "턴2 contents 마지막에 현재 user 질문이 없습니다"
+            assert sum("언제부터 와있었어?" in c["parts"][0]["text"] for c in r2c) == 1, "현재 질문이 중복되었습니다"
+            log(f"턴2: URL·x-goog-api-key 헤더·질문 우선 프롬프트·contents 멀티턴{[c['role'] for c in r2c]}(중복 없음)·temperature 0.8·emotionDelta(호감+5·기쁨+6) 반영 확인")
 
             # 스크린샷 26 — Gemini 연결됨 배지 + 자연스러운 응답 (토스트 사라진 뒤)
             page.wait_for_timeout(3200)

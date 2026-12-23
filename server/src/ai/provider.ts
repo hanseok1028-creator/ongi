@@ -14,12 +14,14 @@ import { aiConfig, IS_STANDALONE } from '../config.js';
 import { dominantEmotion } from './emotion.js';
 import { LocalMemoryEngineProvider } from './local-engine.js';
 import {
+  buildChatTurns,
   buildDraftPrompt,
   buildProactivePrompt,
   buildSummaryPrompt,
   buildSystemPrompt,
   buildUserPrompt,
   extractJsonObject,
+  type ChatTurn,
 } from './prompt.js';
 import type {
   LLMProvider,
@@ -157,8 +159,11 @@ class ExternalLLMProvider implements LLMProvider {
 
   private async callRaw(
     system: string,
-    user: string,
+    input: string | ChatTurn[],
   ): Promise<{ text: string; usage?: { promptTokens?: number; completionTokens?: number } }> {
+    const initial: ChatTurn[] = typeof input === 'string' ? [{ role: 'user', text: input }] : input;
+    const turns: ChatTurn[] = initial.filter((t) => t.text.trim().length > 0);
+    if (turns.length === 0) turns.push({ role: 'user', text: '' });
     if (this.kind === 'openai') {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -172,7 +177,7 @@ class ExternalLLMProvider implements LLMProvider {
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: system },
-            { role: 'user', content: user },
+            ...turns.map((t) => ({ role: t.role === 'model' ? 'assistant' : 'user', content: t.text })),
           ],
         }),
         signal: timeoutSignal(),
@@ -204,7 +209,7 @@ class ExternalLLMProvider implements LLMProvider {
           model: this.model,
           max_tokens: 900,
           system,
-          messages: [{ role: 'user', content: user }],
+          messages: turns.map((t) => ({ role: t.role === 'model' ? 'assistant' : 'user', content: t.text })),
         }),
         signal: timeoutSignal(),
       });
@@ -225,9 +230,11 @@ class ExternalLLMProvider implements LLMProvider {
     }
     // gemini — 키는 URL(?key=)이 아니라 x-goog-api-key 헤더로만 보낸다 (주소창·로그·프록시 기록에 남지 않도록)
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
+    /* 0.95는 가벼운 flash-lite 모델에서 질문을 흘리고 딴소리로 새기 쉬워 0.8/0.9로 낮춘다.
+     * maxOutputTokens 1200은 4문장 + JSON 메타데이터(기억 2개)까지 잘리지 않을 만큼 충분하다. */
     const generationConfig: Record<string, unknown> = {
-      temperature: 0.95,
-      topP: 0.95,
+      temperature: 0.8,
+      topP: 0.9,
       maxOutputTokens: 1200,
       responseMimeType: 'application/json',
     };
@@ -243,7 +250,8 @@ class ExternalLLMProvider implements LLMProvider {
       },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
+        /* 최근 대화를 실제 user/model 멀티턴 contents로 전달하고, 마지막 user 턴은 방금 보낸 메시지다. */
+        contents: turns.map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
         generationConfig,
       }),
       signal: timeoutSignal(20_000),
@@ -271,7 +279,12 @@ class ExternalLLMProvider implements LLMProvider {
   }
 
   async generateReply(ctx: ReplyContext): Promise<ReplyResult> {
-    const { text: raw, usage } = await this.callRaw(buildSystemPrompt(ctx), buildUserPrompt(ctx));
+    const turns = buildChatTurns(ctx);
+    /* 다른 제공자 호환용 buildUserPrompt는 현재 메시지가 비어 있을 때만 최후 대체로 쓴다. */
+    const { text: raw, usage } = await this.callRaw(
+      buildSystemPrompt(ctx),
+      turns.length > 0 ? turns : buildUserPrompt(ctx),
+    );
     const trimmedRaw = String(raw ?? '').trim();
     if (!trimmedRaw) throw new Error('LLM 응답이 비어 있습니다');
     let json = extractJsonObject(trimmedRaw);
